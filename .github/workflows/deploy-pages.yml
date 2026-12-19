@@ -36,7 +36,7 @@ jobs:
       - name: Build production bundle for GitHub Pages
         env:
           VITE_BASE_PATH: /fold-voice-paper/
-          VITE_API_BASE_URL: ${{ vars.FOLD_API_BASE_URL }}
+          VITE_API_BASE_URL: ${{ vars.FOLD_API_BASE_URL || 'https://fold-voice-api.apollopaul24.workers.dev' }}
         run: npm run build
 
       - name: Upload Pages artifact
