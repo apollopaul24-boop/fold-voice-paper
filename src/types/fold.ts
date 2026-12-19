@@ -1,0 +1,128 @@
+export type MicSkinId =
+  | 'M11'
+  | 'M12'
+  | 'M13'
+  | 'M14'
+  | 'M15'
+  | 'M16'
+  | 'M17'
+  | 'M18'
+  | 'M19'
+  | 'M20';
+
+export type WriteSkinId =
+  | 'W11'
+  | 'W12'
+  | 'W13'
+  | 'W14'
+  | 'W15'
+  | 'W16'
+  | 'W17'
+  | 'W18'
+  | 'W19'
+  | 'W20';
+
+export type TodoEmblemId =
+  | 'T01'
+  | 'T02'
+  | 'T03'
+  | 'T04'
+  | 'T05'
+  | 'T06'
+  | 'T07'
+  | 'T08'
+  | 'T09'
+  | 'T10';
+
+export type IdeaEmblemId =
+  | 'I01'
+  | 'I02'
+  | 'I03'
+  | 'I04'
+  | 'I05'
+  | 'I06'
+  | 'I07'
+  | 'I08'
+  | 'I09'
+  | 'I10';
+
+export type EmblemId = TodoEmblemId | IdeaEmblemId;
+
+export type CatchInputMode = 'voice' | 'write';
+
+export type NoteCategory = 'todo' | 'idea';
+
+export type BoxViewStyle = 'cards' | 'digest';
+
+export type AppTab = 'catch' | 'box';
+
+export type VoiceEngineChoice = 'auto' | 'gemini' | 'sensevoice' | 'local';
+
+export interface TodoItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface FoldNote {
+  id: string;
+  createdAt: number;
+  category: NoteCategory;
+  title?: string;
+  dueLabel?: string;
+  content: string;
+  rawTranscript?: string;
+  todos: TodoItem[];
+  sourceUrl?: string;
+  audioId?: string;
+  audioDurationSec?: number;
+  polishedBy?: 'local' | 'ai';
+  skinUsed: MicSkinId;
+  isSample?: boolean;
+}
+
+export interface DualProposals {
+  todo: FoldNote;
+  idea: FoldNote;
+  recommended: NoteCategory;
+}
+
+export interface FoldSettings {
+  skinId: MicSkinId;
+  writeSkinId: WriteSkinId;
+  todoEmblemId: TodoEmblemId;
+  ideaEmblemId: IdeaEmblemId;
+  boxViewStyle: BoxViewStyle;
+  soundEnabled: boolean;
+  hapticsEnabled: boolean;
+  voiceEngine: VoiceEngineChoice;
+  accessPasscode: string;
+  aiProvider: 'none' | 'gemini' | 'openai';
+  aiApiKey: string;
+  aiBaseUrl: string;
+  aiModel: string;
+}
+
+export interface StagePaletteMeta {
+  name: string;
+  subtitle: string;
+  motionNote: string;
+  bg: string;
+  surface: string;
+  surfaceBorder: string;
+  ink: string;
+  muted: string;
+  accent: string;
+  accentSoft: string;
+  isDark: boolean;
+  swatchPrimary: string;
+  swatchSecondary: string;
+}
+
+export interface MicSkinMeta extends StagePaletteMeta {
+  id: MicSkinId;
+}
+
+export interface WriteSkinMeta extends StagePaletteMeta {
+  id: WriteSkinId;
+}
