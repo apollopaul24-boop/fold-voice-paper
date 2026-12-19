@@ -60,5 +60,6 @@ function foldLocalApiPlugin(mode: string): Plugin {
 }
 
 export default defineConfig(({ mode }) => ({
+  base: process.env.VITE_BASE_PATH || '/',
   plugins: [react(), tailwindcss(), foldLocalApiPlugin(mode)],
 }));

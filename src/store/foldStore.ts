@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS: FoldSettings = {
   hapticsEnabled: true,
   voiceEngine: 'auto',
   accessPasscode: '',
+  cloudApiBaseUrl: '',
   aiProvider: 'none',
   aiApiKey: '',
   aiBaseUrl: '',

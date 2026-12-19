@@ -50,13 +50,25 @@ export async function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-export async function fetchVoiceHealth(passcode?: string): Promise<CloudVoiceHealth> {
+const DEFAULT_BUILD_API_BASE = (
+  (import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_API_BASE_URL || ''
+)
+  .trim()
+  .replace(/\/+$/, '');
+
+export function resolveApiBaseUrl(overrideUrl?: string): string {
+  const custom = (overrideUrl || '').trim().replace(/\/+$/, '');
+  return custom || DEFAULT_BUILD_API_BASE;
+}
+
+export async function fetchVoiceHealth(passcode?: string, apiBaseUrl?: string): Promise<CloudVoiceHealth> {
   try {
     const headers: Record<string, string> = {};
     if (passcode?.trim()) {
       headers['x-fold-passcode'] = passcode.trim();
     }
-    const resp = await fetch('/api/health', {
+    const base = resolveApiBaseUrl(apiBaseUrl);
+    const resp = await fetch(`${base}/api/health`, {
       method: 'GET',
       headers,
       cache: 'no-store',
@@ -94,6 +106,7 @@ export async function transcribeAudioCloud(params: {
   durationSec: number;
   preferredEngine: VoiceEngineChoice;
   passcode?: string;
+  apiBaseUrl?: string;
 }): Promise<CloudTranscribeResponse> {
   if (params.preferredEngine === 'local') {
     return { ok: false, code: 'NO_PROVIDER', message: '当前设置为仅本地模式' };
@@ -111,7 +124,8 @@ export async function transcribeAudioCloud(params: {
       headers['x-fold-passcode'] = params.passcode.trim();
     }
 
-    const resp = await fetch('/api/transcribe', {
+    const base = resolveApiBaseUrl(params.apiBaseUrl);
+    const resp = await fetch(`${base}/api/transcribe`, {
       method: 'POST',
       headers,
       signal: controller.signal,

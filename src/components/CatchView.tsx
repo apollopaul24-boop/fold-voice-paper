@@ -636,6 +636,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
         durationSec,
         preferredEngine: settings.voiceEngine,
         passcode: settings.accessPasscode,
+        apiBaseUrl: settings.cloudApiBaseUrl,
       });
 
       setTranscribing(false);

@@ -97,6 +97,7 @@ export interface FoldSettings {
   hapticsEnabled: boolean;
   voiceEngine: VoiceEngineChoice;
   accessPasscode: string;
+  cloudApiBaseUrl: string;
   aiProvider: 'none' | 'gemini' | 'openai';
   aiApiKey: string;
   aiBaseUrl: string;

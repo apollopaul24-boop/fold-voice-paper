@@ -19,7 +19,7 @@ import {
 import { drawMicSkin, MIC_SKINS } from '../engine/micSkins';
 import { drawWriteSkin, WRITE_SKINS } from '../engine/writeSkins';
 import { getIdeaEmblemMeta, getTodoEmblemMeta, IDEA_EMBLEMS, TODO_EMBLEMS } from '../engine/emblemArt';
-import { fetchVoiceHealth, type CloudVoiceHealth } from '../engine/cloudTranscribe';
+import { fetchVoiceHealth, resolveApiBaseUrl, type CloudVoiceHealth } from '../engine/cloudTranscribe';
 import { EmblemIcon } from './EmblemIcon';
 import { playSkinTick } from '../engine/soundFoley';
 import type {
@@ -122,12 +122,13 @@ export const SkinStudioSheet: React.FC<SkinStudioSheetProps> = ({
   const [health, setHealth] = useState<CloudVoiceHealth | null>(null);
   const [checkingHealth, setCheckingHealth] = useState(false);
   const [passcodeDraft, setPasscodeDraft] = useState(settings.accessPasscode);
+  const [apiBaseDraft, setApiBaseDraft] = useState(settings.cloudApiBaseUrl);
   const [showPasscode, setShowPasscode] = useState(false);
   const [verifyFeedback, setVerifyFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const probeHealth = useCallback(async (codeToTest: string) => {
+  const probeHealth = useCallback(async (codeToTest: string, baseToTest: string) => {
     setCheckingHealth(true);
-    const res = await fetchVoiceHealth(codeToTest);
+    const res = await fetchVoiceHealth(codeToTest, baseToTest);
     setHealth(res);
     setCheckingHealth(false);
     return res;
@@ -137,16 +138,18 @@ export const SkinStudioSheet: React.FC<SkinStudioSheetProps> = ({
     if (open) {
       setGalleryTab(initialTab || activeMode);
       setPasscodeDraft(settings.accessPasscode);
+      setApiBaseDraft(settings.cloudApiBaseUrl);
       setVerifyFeedback(null);
-      void probeHealth(settings.accessPasscode);
+      void probeHealth(settings.accessPasscode, settings.cloudApiBaseUrl);
     }
-  }, [open, initialTab, activeMode, settings.accessPasscode, probeHealth]);
+  }, [open, initialTab, activeMode, settings.accessPasscode, settings.cloudApiBaseUrl, probeHealth]);
 
   const handleSaveAndVerifyPasscode = async () => {
     playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
     const clean = passcodeDraft.trim();
-    onUpdateSettings({ accessPasscode: clean });
-    const res = await probeHealth(clean);
+    const cleanBase = apiBaseDraft.trim().replace(/\/+$/, '');
+    onUpdateSettings({ accessPasscode: clean, cloudApiBaseUrl: cleanBase });
+    const res = await probeHealth(clean, cleanBase);
 
     if (!res.reachable) {
       setVerifyFeedback({ ok: false, text: '已保存暗号，当前未检测到云端语音服务' });
@@ -331,7 +334,7 @@ export const SkinStudioSheet: React.FC<SkinStudioSheetProps> = ({
                       </div>
                       <button
                         type="button"
-                        onClick={() => void probeHealth(passcodeDraft)}
+                        onClick={() => void probeHealth(passcodeDraft, apiBaseDraft)}
                         aria-label="刷新状态"
                         className="p-1.5 rounded-full text-[#7C756A] hover:text-[#141413] hover:bg-[#F1EDE4] cursor-pointer"
                       >
@@ -411,6 +414,23 @@ export const SkinStudioSheet: React.FC<SkinStudioSheetProps> = ({
                         {verifyFeedback.text}
                       </p>
                     )}
+
+                    <div className="pt-2 border-t border-[#F1EDE4] space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-[#8C8477]">
+                        <span>云端中转地址（Cloudflare Worker）</span>
+                        <span>{resolveApiBaseUrl(apiBaseDraft) ? '独立云端' : '同域 / 本地'}</span>
+                      </div>
+                      <input
+                        type="url"
+                        value={apiBaseDraft}
+                        onChange={(e) => setApiBaseDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void handleSaveAndVerifyPasscode();
+                        }}
+                        placeholder={resolveApiBaseUrl() || '留空自动使用默认云端地址'}
+                        className="w-full px-3 py-1.5 text-[12px] rounded-xl bg-[#FAF8F2] border border-[#E2DCCE] focus:outline-none focus:border-[#D97757]"
+                      />
+                    </div>
                   </div>
 
                   {/* Engine Selector */}
