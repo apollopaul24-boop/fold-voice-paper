@@ -312,6 +312,15 @@ async function transcribeWithGemini(
   return { ok: false, status: 502, code: 'UPSTREAM_ERROR', message: lastError };
 }
 
+function decodeBase64ToBytes(base64: string): Uint8Array {
+  const binaryStr = atob(base64);
+  const bytes = new Uint8Array(binaryStr.length);
+  for (let i = 0; i < binaryStr.length; i++) {
+    bytes[i] = binaryStr.charCodeAt(i);
+  }
+  return bytes;
+}
+
 async function transcribeWithSenseVoice(
   audioBase64: string,
   mimeType: string,
@@ -324,8 +333,8 @@ async function transcribeWithSenseVoice(
   }
 
   try {
-    const binary = Buffer.from(audioBase64, 'base64');
-    const audioBlob = new Blob([binary], { type: mimeType });
+    const binary = decodeBase64ToBytes(audioBase64);
+    const audioBlob = new Blob([binary.buffer as ArrayBuffer], { type: mimeType });
     const form = new FormData();
     form.append('file', audioBlob, `fold.${extensionForMime(mimeType)}`);
     form.append('model', 'FunAudioLLM/SenseVoiceSmall');
