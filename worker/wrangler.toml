@@ -1,7 +1,13 @@
 name = "fold-voice-api"
 main = "src/index.ts"
-compatibility_date = "2025-12-01"
+compatibility_date = "2026-12-19"
 compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
 
 [vars]
 GEMINI_MODEL = "gemini-3.5-flash-lite"
