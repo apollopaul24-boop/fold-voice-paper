@@ -134,14 +134,16 @@ export const SkinStudioSheet: React.FC<SkinStudioSheetProps> = ({
     return res;
   }, []);
 
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setGalleryTab(initialTab || activeMode);
       setPasscodeDraft(settings.accessPasscode);
       setApiBaseDraft(settings.cloudApiBaseUrl);
       setVerifyFeedback(null);
       void probeHealth(settings.accessPasscode, settings.cloudApiBaseUrl);
     }
+    wasOpenRef.current = open;
   }, [open, initialTab, activeMode, settings.accessPasscode, settings.cloudApiBaseUrl, probeHealth]);
 
   const handleSaveAndVerifyPasscode = async () => {
