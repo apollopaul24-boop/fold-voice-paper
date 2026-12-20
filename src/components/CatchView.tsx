@@ -6,7 +6,14 @@ import { ShuffleDeckStage, type DeckSide } from './ShuffleDeckStage';
 import { WriteStageView } from './WriteStageView';
 import { EditorialModeRail } from './EditorialModeRail';
 import { EmblemIcon } from './EmblemIcon';
+import { LivingHeadline } from './LivingHeadline';
 import { getSkinMeta } from '../engine/micSkins';
+import {
+  getTimeSlot,
+  pickGreetingForVisit,
+  touchGreetingActivity,
+  type TimeGreetingItem,
+} from '../engine/timeGreetings';
 import { getWriteSkinMeta } from '../engine/writeSkins';
 import { VoiceCaptureEngine } from '../engine/voiceCapture';
 import { buildDualProposalsFromCloud, transcribeAudioCloud } from '../engine/cloudTranscribe';
@@ -73,6 +80,51 @@ export const CatchView: React.FC<CatchViewProps> = ({
   const [needsPasscodeRetry, setNeedsPasscodeRetry] = useState(false);
   const [justFoldedBanner, setJustFoldedBanner] = useState<string | null>(null);
   const [demoRunning, setDemoRunning] = useState(false);
+
+  // R1 timezone-aware editorial greeting (rotates on fresh open, 15m return, or slot boundary; never on tap)
+  const [greeting, setGreeting] = useState<TimeGreetingItem>(() =>
+    pickGreetingForVisit(new Date(), { forceAdvance: true })
+  );
+
+  useEffect(() => {
+    const checkRotation = () => {
+      const now = new Date();
+      setGreeting((curr) => {
+        const nextSlot = getTimeSlot(now);
+        if (nextSlot !== curr.slot) {
+          return pickGreetingForVisit(now, { forceAdvance: true });
+        }
+        return pickGreetingForVisit(now, { forceAdvance: false });
+      });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        touchGreetingActivity(new Date());
+      } else if (document.visibilityState === 'visible') {
+        checkRotation();
+      }
+    };
+
+    const onFocus = () => checkRotation();
+    const boundaryTimer = window.setInterval(() => {
+      const now = new Date();
+      setGreeting((curr) => {
+        if (getTimeSlot(now) !== curr.slot) {
+          return pickGreetingForVisit(now, { forceAdvance: true });
+        }
+        return curr;
+      });
+    }, 60_000);
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.clearInterval(boundaryTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, []);
 
   const pendingRetryAudioRef = useRef<{
     audioBlob: Blob;
@@ -1013,20 +1065,13 @@ export const CatchView: React.FC<CatchViewProps> = ({
                 </motion.div>
               ) : (
                 <motion.div
-                  key="hdr-idle"
+                  key={`hdr-idle-${greeting.id}`}
                   initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.2 }}
+                  transition={{ duration: 0.22 }}
                 >
-                  <h1
-                    className="font-editorial text-[26px] sm:text-[28px] leading-[1.3] font-medium tracking-[-0.015em]"
-                    style={{ color: skin.ink }}
-                  >
-                    此刻脑子里，
-                    <br />
-                    刚闪过什么念头？
-                  </h1>
+                  <LivingHeadline greeting={greeting} skin={skin} />
                 </motion.div>
               )}
             </AnimatePresence>

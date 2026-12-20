@@ -47,3 +47,79 @@
   background: rgba(140, 134, 124, 0.25);
   border-radius: 999px;
 }
+
+/* ==================== P4 陶土点睛 · 严格锁轴活字标点（2s 节奏，零左右偏移） ==================== */
+.fold-punct-anchor {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: baseline;
+  will-change: transform;
+}
+
+.fold-punct-question {
+  margin-left: 0.1em;
+  position: relative;
+  top: 0.06em;
+  transform-origin: 50% 50%;
+  animation: foldPunctQuestion 4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.fold-punct-period {
+  margin-left: 0.14em;
+  position: relative;
+  top: 0.04em;
+  transform-origin: 50% 85%;
+  animation: foldPunctPeriod 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* 每 2 秒一拍：第一拍原地轻浮 -3px，第二拍原地绕几何正中心 180° 翻转停顿再翻正（0px 横移） */
+@keyframes foldPunctQuestion {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  9% {
+    transform: translate3d(0, -3px, 0) rotate(0deg);
+  }
+  20% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  48% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  56% {
+    transform: translate3d(0, -2.5px, 0) rotate(180deg);
+  }
+  60%, 71% {
+    transform: translate3d(0, 0, 0) rotate(180deg);
+  }
+  79% {
+    transform: translate3d(0, -2px, 0) rotate(360deg);
+  }
+  85%, 99.9% {
+    transform: translate3d(0, 0, 0) rotate(360deg);
+  }
+}
+
+/* 每 2 秒原地微压蓄力 → 克制轻弹 -3px → 稳稳落回基线 */
+@keyframes foldPunctPeriod {
+  0%, 74%, 100% {
+    transform: translate3d(0, 0, 0) scale(1, 1);
+  }
+  79% {
+    transform: translate3d(0, 0.6px, 0) scale(1.08, 0.9);
+  }
+  87% {
+    transform: translate3d(0, -3.2px, 0) scale(0.95, 1.06);
+  }
+  94% {
+    transform: translate3d(0, 0.3px, 0) scale(1.03, 0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fold-punct-question,
+  .fold-punct-period {
+    animation: none;
+  }
+}

@@ -12,6 +12,7 @@ import { buildNoteIcsContent, formatDueBadge } from '../utils/icsExport';
 import { MIC_SKINS, getSkinMeta } from './micSkins';
 import { WRITE_SKINS, getWriteSkinMeta, getWriteFoleyStyle } from './writeSkins';
 import { TODO_EMBLEMS, IDEA_EMBLEMS, getTodoEmblemMeta, getIdeaEmblemMeta } from './emblemArt';
+import { getTimeSlot, pickGreetingForVisit, TIME_GREETINGS } from './timeGreetings';
 import type { IdeaEmblemId, MicSkinId, TodoEmblemId, WriteSkinId } from '../types/fold';
 
 describe('thoughtOrganizer (Tri-State Memo / Todo / Idea & Time Trigger Engine)', () => {
@@ -195,5 +196,61 @@ describe('EMBLEMS (T01-T10 & I01-I10)', () => {
     expect(IDEA_EMBLEMS.map((e) => e.id)).toEqual(expectedIdea);
     expect(getTodoEmblemMeta('T01').name).toBeTruthy();
     expect(getIdeaEmblemMeta('I01').name).toBeTruthy();
+  });
+});
+
+describe('timeGreetings (Timezone Slot & R1 Rotation)', () => {
+  const makeMemoryStorage = (): Storage => {
+    const map = new Map<string, string>();
+    return {
+      get length() {
+        return map.size;
+      },
+      clear: () => map.clear(),
+      getItem: (k: string) => map.get(k) ?? null,
+      key: (i: number) => Array.from(map.keys())[i] ?? null,
+      removeItem: (k: string) => {
+        map.delete(k);
+      },
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+    };
+  };
+
+  it('maps local hours accurately into day, evening, and lateNight slots', () => {
+    expect(getTimeSlot(new Date(2026, 11, 20, 5, 59))).toBe('lateNight');
+    expect(getTimeSlot(new Date(2026, 11, 20, 6, 0))).toBe('day');
+    expect(getTimeSlot(new Date(2026, 11, 20, 18, 59))).toBe('day');
+    expect(getTimeSlot(new Date(2026, 11, 20, 19, 0))).toBe('evening');
+    expect(getTimeSlot(new Date(2026, 11, 20, 23, 59))).toBe('evening');
+    expect(getTimeSlot(new Date(2026, 11, 21, 0, 0))).toBe('lateNight');
+    expect(TIME_GREETINGS.day.length).toBe(5);
+    expect(TIME_GREETINGS.evening.length).toBe(5);
+    expect(TIME_GREETINGS.lateNight.length).toBe(5);
+  });
+
+  it('rotates on fresh open, 15m return, and slot boundary without repeating back-to-back', () => {
+    const storage = makeMemoryStorage();
+    const t0 = new Date(2026, 11, 20, 10, 0, 0);
+    const g1 = pickGreetingForVisit(t0, { forceAdvance: true, storage });
+    expect(g1.slot).toBe('day');
+
+    // 5 分钟内重新检查：保持安静不变
+    const gSame = pickGreetingForVisit(new Date(t0.getTime() + 5 * 60_000), { storage });
+    expect(gSame.id).toBe(g1.id);
+
+    // 离开 16 分钟回来：自动轮换到下一句（不重样）
+    const g2 = pickGreetingForVisit(new Date(t0.getTime() + 16 * 60_000), { storage });
+    expect(g2.slot).toBe('day');
+    expect(g2.id).not.toBe(g1.id);
+
+    // 跨过 19:00 进入入夜档：自动切档
+    const gEve = pickGreetingForVisit(new Date(2026, 11, 20, 19, 5, 0), { storage });
+    expect(gEve.slot).toBe('evening');
+
+    // 跨过 00:00 进入凌晨档：自动切档
+    const gNight = pickGreetingForVisit(new Date(2026, 11, 21, 0, 10, 0), { storage });
+    expect(gNight.slot).toBe('lateNight');
   });
 });
