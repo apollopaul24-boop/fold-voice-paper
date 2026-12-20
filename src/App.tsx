@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { Bell, Check, SlidersHorizontal, X } from 'lucide-react';
 import { CatchView } from './components/CatchView';
 import { BoxAndDigestView } from './components/BoxAndDigestView';
+import { NoteEditorSheet } from './components/NoteEditorSheet';
 import { SkinStudioSheet, type StudioTab } from './components/SkinStudioSheet';
 import { FoldBrandLockup } from './components/FoldLogoMark';
 import { EmblemIcon } from './components/EmblemIcon';
@@ -12,6 +13,7 @@ import { convertNoteCategory, generateDualProposals } from './engine/thoughtOrga
 import { playPencilStrike, playSkinTick, playSlipPop } from './engine/soundFoley';
 import { useVisualViewport } from './hooks/useVisualViewport';
 import { deleteAudioBlob, saveAudioBlob } from './store/audioVault';
+import { deletePhotoBlob } from './store/photoVault';
 import { loadNotes, loadSettings, saveNotes, saveSettings } from './store/foldStore';
 import type {
   AppTab,
@@ -36,6 +38,7 @@ export function App() {
   const [retryTranscribeKey, setRetryTranscribeKey] = useState(0);
   const [boxPulseKey, setBoxPulseKey] = useState(0);
   const [activeReminder, setActiveReminder] = useState<FoldNote | null>(null);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const pendingFlushRef = useRef<(() => void) | null>(null);
   const notesRef = useRef(notes);
   notesRef.current = notes;
@@ -203,16 +206,36 @@ export function App() {
     );
   };
 
+  const handleUpdateNote = useCallback((updated: FoldNote) => {
+    setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+  }, []);
+
   const handleDeleteNote = (noteId: string) => {
     const target = notes.find((n) => n.id === noteId);
     if (target?.audioId) {
       deleteAudioBlob(target.audioId);
     }
+    if (target?.appendices) {
+      target.appendices.forEach((app) => {
+        if (app.audioId) deleteAudioBlob(app.audioId);
+      });
+    }
+    if (target?.cover?.type === 'photo') {
+      deletePhotoBlob(target.cover.photoId);
+    }
+    if (target?.photoIds) {
+      target.photoIds.forEach((pid) => deletePhotoBlob(pid));
+    }
     if (activeReminder?.id === noteId) {
       setActiveReminder(null);
     }
+    if (editingNoteId === noteId) {
+      setEditingNoteId(null);
+    }
     setNotes((prev) => prev.filter((n) => n.id !== noteId));
   };
+
+  const activeEditingNote = editingNoteId ? notes.find((n) => n.id === editingNoteId) ?? null : null;
 
   const openBoxTab = () => {
     pendingFlushRef.current?.();
@@ -358,7 +381,10 @@ export function App() {
             onToggleTodo={handleToggleTodo}
             onChangeCategory={handleChangeNoteCategory}
             onUpdateNoteDue={handleUpdateNoteDue}
-            onDeleteNote={handleDeleteNote}
+            onOpenNote={(noteId) => {
+              playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
+              setEditingNoteId(noteId);
+            }}
           />
         )}
 
@@ -441,6 +467,21 @@ export function App() {
           </nav>
         )}
       </div>
+
+      {/* N05 Note Editorial Precision Sheet (inherits active stage skin 100%) */}
+      <AnimatePresence>
+        {activeEditingNote && (
+          <NoteEditorSheet
+            key={activeEditingNote.id}
+            note={activeEditingNote}
+            skin={skin}
+            settings={settings}
+            onUpdateNote={handleUpdateNote}
+            onDeleteNote={handleDeleteNote}
+            onClose={() => setEditingNoteId(null)}
+          />
+        )}
+      </AnimatePresence>
 
       {/* 4-Tab Studio */}
       <SkinStudioSheet

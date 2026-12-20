@@ -4,6 +4,7 @@ import {
   type ServerVoiceEnv,
   type TranscribeRequestPayload,
 } from '../../server/transcribeCore';
+import { handlePolishNote, type PolishRequestPayload } from '../../server/polishCore';
 
 export interface WorkerEnv extends ServerVoiceEnv {
   ALLOWED_ORIGINS?: string;
@@ -97,6 +98,23 @@ export default {
       }
 
       const result = await handleTranscribeAudio(body, env, passcode);
+      return jsonResp(result, result.ok ? 200 : result.status, origin, env);
+    }
+
+    if (path === '/api/polish' && request.method === 'POST') {
+      let body: Partial<PolishRequestPayload>;
+      try {
+        body = (await request.json()) as Partial<PolishRequestPayload>;
+      } catch {
+        return jsonResp(
+          { ok: false, code: 'BAD_REQUEST', message: '请求体必须为合法 JSON' },
+          400,
+          origin,
+          env
+        );
+      }
+
+      const result = await handlePolishNote(body, env, passcode);
       return jsonResp(result, result.ok ? 200 : result.status, origin, env);
     }
 

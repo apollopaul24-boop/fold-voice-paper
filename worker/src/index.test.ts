@@ -55,4 +55,28 @@ describe('Cloudflare Worker (fold-voice-api)', () => {
     const data = (await res.json()) as { code: string };
     expect(data.code).toBe('INVALID_PASSCODE');
   });
+
+  it('blocks /api/polish with 401 when passcode does not match and 400 on bad JSON', async () => {
+    const deniedReq = new Request('https://fold-voice-api.workers.dev/api/polish', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-fold-passcode': 'wrong',
+      },
+      body: JSON.stringify({ action: 'title', content: '测试标题提炼' }),
+    });
+    const deniedRes = await worker.fetch(deniedReq, {
+      GEMINI_API_KEY: 'gm-live',
+      FOLD_ACCESS_PASSCODE: 'secret123',
+    });
+    expect(deniedRes.status).toBe(401);
+
+    const badJsonReq = new Request('https://fold-voice-api.workers.dev/api/polish', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{invalid-json',
+    });
+    const badRes = await worker.fetch(badJsonReq, { GEMINI_API_KEY: 'gm-live' });
+    expect(badRes.status).toBe(400);
+  });
 });

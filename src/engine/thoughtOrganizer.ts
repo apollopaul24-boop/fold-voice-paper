@@ -419,7 +419,6 @@ export function convertNoteCategory(
       dueLabel: undefined,
       dueAt: undefined,
       remindedAt: undefined,
-      title: undefined,
       content: merged,
       todos: [],
     };

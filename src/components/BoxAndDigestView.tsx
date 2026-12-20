@@ -1,15 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { CalendarPlus, ChevronDown, Clock, Download, Pause, Play, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { CalendarPlus, ChevronDown, Clock, Download, Pause, Play, RefreshCw, Search } from 'lucide-react';
 import { DryBrushStrike } from './DryBrushStrike';
 import { DryBrushStroke } from './DryBrushStroke';
 import { EmblemIcon, MemoMarkIcon } from './EmblemIcon';
+import { getCoverPresetMeta, getCrayonWash, splitIntoSentences } from '../engine/noteStyling';
 import { getAudioBlob } from '../store/audioVault';
 import { formatDuration, formatRelativeTime } from '../store/foldStore';
+import { usePhotoUrl, usePhotoUrls } from '../store/photoVault';
 import { playPencilStrike, playSkinTick } from '../engine/soundFoley';
 import { resolvePresetDue, type QuickDuePreset } from '../engine/thoughtOrganizer';
 import { downloadNoteIcs, formatDueBadge } from '../utils/icsExport';
-import type { BoxViewStyle, FoldNote, FoldSettings, NoteCategory } from '../types/fold';
+import type { BoxViewStyle, FoldNote, FoldSettings, NoteCategory, NoteCover } from '../types/fold';
 
 /**
  * 纸盒四态各自专属的高级矿物大地色（确保彼此完全不同且和谐克制）：
@@ -46,8 +48,53 @@ interface BoxAndDigestViewProps {
   onToggleTodo: (noteId: string, todoId: string) => void;
   onChangeCategory: (noteId: string, target: NoteCategory) => void;
   onUpdateNoteDue: (noteId: string, dueLabel?: string, dueAt?: number) => void;
-  onDeleteNote: (noteId: string) => void;
+  onOpenNote: (noteId: string) => void;
 }
+
+/** Compact N05 cover strip preview inside paper box index cards */
+const CardCoverPreview: React.FC<{ cover: NoteCover }> = ({ cover }) => {
+  const photoUrl = usePhotoUrl(cover.type === 'photo' ? cover.photoId : undefined);
+  if (cover.type === 'preset') {
+    const preset = getCoverPresetMeta(cover.presetId);
+    return (
+      <div
+        className="w-full h-[38px] rounded-[11px] mb-2.5"
+        style={{
+          backgroundColor: preset.hex,
+          backgroundImage: `radial-gradient(${preset.dotHex} 1px, transparent 1px)`,
+          backgroundSize: '12px 12px',
+        }}
+      />
+    );
+  }
+  if (!photoUrl) return null;
+  return (
+    <div className="w-full h-[54px] rounded-[11px] overflow-hidden mb-2.5 bg-[#EAE4D7]">
+      <img src={photoUrl} alt="封面预览" className="w-full h-full object-cover" />
+    </div>
+  );
+};
+
+/** Compact inline photo preview row inside paper box index cards */
+const CardInlinePhotoStrip: React.FC<{ photoIds: string[] }> = ({ photoIds }) => {
+  const urls = usePhotoUrls(photoIds);
+  const resolved = photoIds.map((id) => urls[id]).filter((u): u is string => Boolean(u));
+  if (resolved.length === 0) return null;
+  return (
+    <div className={resolved.length === 1 ? 'mt-2' : 'mt-2 grid grid-cols-2 gap-1.5'}>
+      {resolved.slice(0, 2).map((u, i) => (
+        <div
+          key={i}
+          className={`rounded-[10px] overflow-hidden bg-[#EAE4D7] ${
+            resolved.length === 1 ? 'h-[112px]' : 'h-[82px]'
+          }`}
+        >
+          <img src={u} alt="插图预览" className="w-full h-full object-cover" />
+        </div>
+      ))}
+    </div>
+  );
+};
 
 const DigestSpotArt: React.FC = () => {
   const ref = useRef<HTMLCanvasElement | null>(null);
@@ -118,7 +165,7 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
   onToggleTodo,
   onChangeCategory,
   onUpdateNoteDue,
-  onDeleteNote,
+  onOpenNote,
 }) => {
   const [filter, setFilter] = useState<'all' | NoteCategory>('all');
   const [query, setQuery] = useState('');
@@ -152,7 +199,7 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
       if (filter !== 'all' && n.category !== filter) return false;
       if (query.trim()) {
         const q = query.trim().toLowerCase();
-        const hay = `${n.title ?? ''} ${n.content} ${n.dueLabel ?? ''} ${n.todos.map((t) => t.text).join(' ')}`.toLowerCase();
+        const hay = `${n.title ?? ''} ${n.content} ${n.dueLabel ?? ''} ${(n.tags ?? []).join(' ')} ${n.todos.map((t) => t.text).join(' ')}`.toLowerCase();
         return hay.includes(q);
       }
       return true;
@@ -431,19 +478,25 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                     layout
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
-                    className={`relative overflow-hidden border rounded-[20px] px-4 pt-4 ${
+                    data-testid={`box-card-${note.id}`}
+                    onClick={() => onOpenNote(note.id)}
+                    className={`relative overflow-hidden border rounded-[20px] px-4 pt-3.5 cursor-pointer transition-colors hover:border-[#CFC7B7] ${
                       note.category === 'idea'
                         ? 'bg-[#F3F6F0] border-[#DCE4D8] pb-3'
                         : 'bg-[#FFFDF8] border-[#E5DFD1] pb-4'
                     } shadow-[0_6px_18px_-14px_rgba(20,20,19,0.16)]`}
                   >
+                    {/* N05 Compact Magazine Cover Ribbon */}
+                    {note.cover && <CardCoverPreview cover={note.cover} />}
+
                     {/* Top Row: Clickable Identity Chip (tap to switch Memo/Idea/Todo in place!) + Right Controls */}
                     <div className="flex items-center justify-between gap-2 text-[11px] text-[#8E877B]">
                       <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                         <button
                           type="button"
                           data-testid={`switch-cat-${note.id}`}
-                          onClick={() => {
+                          onClick={(e) => {
+                            e.stopPropagation();
                             playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
                             setEditingNoteId((curr) => (curr === note.id ? null : note.id));
                           }}
@@ -492,7 +545,8 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                         {note.category === 'todo' && (note.dueAt || note.dueLabel) && (
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={(e) => {
+                              e.stopPropagation();
                               playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
                               downloadNoteIcs(note);
                             }}
@@ -506,7 +560,10 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                         {note.audioDurationSec ? (
                           <button
                             type="button"
-                            onClick={() => handlePlayVoice(note)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handlePlayVoice(note);
+                            }}
                             className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10.5px] font-medium cursor-pointer transition-colors ${
                               isPlaying
                                 ? 'bg-[#D97757] text-[#FAF9F5]'
@@ -521,14 +578,6 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                             {formatDuration(note.audioDurationSec)}
                           </button>
                         ) : null}
-                        <button
-                          type="button"
-                          onClick={() => onDeleteNote(note.id)}
-                          aria-label="删除纸笺"
-                          className="p-1 text-[#B2AA9E] hover:text-[#B85C54] cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
                       </div>
                     </div>
 
@@ -540,6 +589,7 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                           animate={{ height: 'auto', opacity: 1 }}
                           exit={{ height: 0, opacity: 0 }}
                           transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                          onClick={(e) => e.stopPropagation()}
                           className="overflow-hidden"
                         >
                           <div className="pt-2.5 pb-1.5 space-y-2.5 border-b border-dashed border-[#E2DACB] mb-2">
@@ -613,54 +663,96 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                       )}
                     </AnimatePresence>
 
-                    {/* Body */}
+                    {/* Body (tap anywhere here opens the N05 NoteEditorSheet!) */}
                     <div className="mt-2.5 space-y-2">
-                      {note.title && note.category === 'idea' && (
+                      {note.title && (
                         <h3 className="font-editorial text-[17px] font-medium text-[#141413] leading-snug">
                           {note.title}
                         </h3>
                       )}
 
                       {note.category === 'todo' && note.todos.length > 0 ? (
-                        <div className="space-y-2.5 pt-0.5">
-                          {note.todos.map((td) => (
-                            <button
-                              key={td.id}
-                              type="button"
-                              onClick={() => {
-                                playPencilStrike(settings.soundEnabled, settings.hapticsEnabled);
-                                onToggleTodo(note.id, td.id);
-                              }}
-                              className="w-full text-left flex items-center gap-2.5 cursor-pointer group"
-                            >
-                              <span
-                                className={`w-4 h-4 rounded-[5px] flex items-center justify-center text-[10px] shrink-0 transition-colors ${
-                                  td.done
-                                    ? 'bg-[#1F1E1D] text-[#FAF9F5]'
-                                    : 'border border-[#BDB5A6] group-hover:border-[#D97757]'
-                                }`}
+                        <div className="space-y-1.5 pt-0.5">
+                          {note.todos.map((td) => {
+                            const wash = td.highlight ? getCrayonWash(td.highlight, false) : undefined;
+                            return (
+                              <div
+                                key={td.id}
+                                className="flex items-center gap-2.5 px-1.5 py-1 -mx-1.5 rounded-[8px]"
+                                style={{ backgroundColor: wash }}
                               >
-                                {td.done ? '✓' : ''}
-                              </span>
-                              <span
-                                className={`relative inline-block text-[14px] leading-snug transition-colors ${
-                                  td.done ? 'text-[#9A9388]' : 'text-[#1F1E1D]'
-                                }`}
-                              >
-                                {td.text}
-                                <DryBrushStrike active={td.done} />
-                              </span>
-                            </button>
-                          ))}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    playPencilStrike(settings.soundEnabled, settings.hapticsEnabled);
+                                    onToggleTodo(note.id, td.id);
+                                  }}
+                                  aria-label={td.done ? '取消完成' : '标记完成'}
+                                  className={`w-4 h-4 rounded-[5px] flex items-center justify-center text-[10px] shrink-0 cursor-pointer transition-colors ${
+                                    td.done
+                                      ? 'bg-[#1F1E1D] text-[#FAF9F5]'
+                                      : 'border border-[#BDB5A6] hover:border-[#D97757]'
+                                  }`}
+                                >
+                                  {td.done ? '✓' : ''}
+                                </button>
+                                <span
+                                  className={`relative inline-block text-[14px] leading-snug transition-colors ${
+                                    td.done ? 'text-[#9A9388]' : 'text-[#1F1E1D]'
+                                  }`}
+                                  style={{ fontWeight: td.bold ? 700 : 400 }}
+                                >
+                                  {td.text}
+                                  <DryBrushStrike active={td.done} />
+                                </span>
+                              </div>
+                            );
+                          })}
                         </div>
                       ) : (
                         <p
-                          className={`text-[13.5px] leading-[1.68] ${
+                          className={`text-[13.5px] leading-[1.68] whitespace-pre-wrap ${
                             note.category === 'memo' ? 'text-[#3A3732]' : 'text-[#4E4942]'
                           }`}
                         >
-                          {note.content}
+                          {splitIntoSentences(note.content).map((seg, idx) => {
+                            const isBold = note.boldSentences?.includes(idx);
+                            const hl = note.highlights?.[idx];
+                            const wash = hl ? getCrayonWash(hl, false) : undefined;
+                            if (!isBold && !wash) return <React.Fragment key={idx}>{seg}</React.Fragment>;
+                            return (
+                              <span
+                                key={idx}
+                                className="rounded-[4px] px-[2px] py-[0.5px]"
+                                style={{
+                                  backgroundColor: wash,
+                                  fontWeight: isBold ? 700 : undefined,
+                                  color: isBold ? '#141413' : undefined,
+                                }}
+                              >
+                                {seg}
+                              </span>
+                            );
+                          })}
                         </p>
+                      )}
+
+                      {note.photoIds && note.photoIds.length > 0 && (
+                        <CardInlinePhotoStrip photoIds={note.photoIds} />
+                      )}
+
+                      {note.tags && note.tags.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          {note.tags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="px-2 py-0.5 rounded-full text-[10.5px] bg-[#F2ECE0] text-[#787166]"
+                            >
+                              # {tag}
+                            </span>
+                          ))}
+                        </div>
                       )}
 
                       {note.sourceUrl && (
@@ -668,6 +760,7 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                           href={note.sourceUrl}
                           target="_blank"
                           rel="noreferrer"
+                          onClick={(e) => e.stopPropagation()}
                           className="inline-block text-[11.5px] text-[#52738A] underline underline-offset-4 truncate max-w-full"
                         >
                           {note.sourceUrl}
