@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowUp, Lock, Play, Sparkles } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, animate, motion, useMotionValue, useTransform } from 'framer-motion';
+import { ChevronDown, Lock, Sparkles } from 'lucide-react';
 import { MicStageCanvas } from './MicStageCanvas';
 import { ShuffleDeckStage } from './ShuffleDeckStage';
 import { WriteStageView } from './WriteStageView';
@@ -41,7 +41,6 @@ interface CatchViewProps {
   onChangeInputMode: (mode: CatchInputMode) => void;
   settings: FoldSettings;
   keyboardOpen: boolean;
-  latestNote?: FoldNote;
   pendingFlushRef: React.MutableRefObject<(() => void) | null>;
   onPrepareProposals: (rawText: string, audioBlob: Blob | null, durationSec: number) => Promise<DualProposals>;
   onCommitNotes: (notes: FoldNote[], audioBlob: Blob | null) => Promise<void>;
@@ -55,7 +54,6 @@ export const CatchView: React.FC<CatchViewProps> = ({
   onChangeInputMode,
   settings,
   keyboardOpen,
-  latestNote,
   pendingFlushRef,
   onPrepareProposals,
   onCommitNotes,
@@ -85,11 +83,29 @@ export const CatchView: React.FC<CatchViewProps> = ({
     fallbackTranscript: string;
   } | null>(null);
 
-  // Fullscreen writing draft preserved when toggling between Mic and Write
+  // Persistent write draft + keyboard lock bridge
   const [writeDraft, setWriteDraft] = useState('');
-  const [liveModePullY, setLiveModePullY] = useState(0);
-  const [isDraggingMode, setIsDraggingMode] = useState(false);
-  const dismissWriteKeyboardRef = useRef<(() => boolean) | null>(null);
+  const [writeKeyboardActive, setWriteKeyboardActive] = useState(false);
+  const writeKeyboardActiveRef = useRef(false);
+  const keyboardOpenRef = useRef(keyboardOpen);
+  keyboardOpenRef.current = keyboardOpen;
+
+  const focusWriteTextareaRef = useRef<(() => void) | null>(null);
+  const blurWriteTextareaRef = useRef<(() => void) | null>(null);
+
+  const handleWriteKeyboardActiveChange = useCallback((active: boolean) => {
+    writeKeyboardActiveRef.current = active;
+    setWriteKeyboardActive(active);
+  }, []);
+
+  // Pure GPU 120fps vertical bidirectional swipe motion values (ZERO React re-renders during drag!)
+  const modeDragY = useMotionValue(0);
+  const stageDragY = useTransform(modeDragY, (v) => v * 0.42);
+  const stageDragOpacity = useTransform(modeDragY, [-96, 0, 96], [0.76, 1, 0.76]);
+  const stageDragScale = useTransform(modeDragY, [-96, 0, 96], [0.985, 1, 0.985]);
+
+  // Tracks last swipe direction (-1 = upward, +1 = downward) so crossfade follows finger momentum
+  const lastSwipeDirRef = useRef<-1 | 1>(-1);
   const modeWheelLockRef = useRef(0);
   const modeGestureRef = useRef<{
     active: boolean;
@@ -152,32 +168,34 @@ export const CatchView: React.FC<CatchViewProps> = ({
   }
 
   const hasProposals = proposals !== null && !recording;
+  const isIdleStage = !hasProposals && !recording && !transcribing;
+  const writeLayerActive = inputMode === 'write' && isIdleStage;
+  const voiceLayerActive = !writeLayerActive;
 
-  // Full-window vertical paper-draw gesture between Voice ("口述") & Write ("落纸"):
-  // - On Voice stage: swipe UP anywhere in the window (even right over the mic!) -> draws Write sheet up!
-  // - On Write stage: Two-stage silky swipe DOWN:
-  //     1) If keyboard/textarea is open -> first swipe-down gracefully dismisses keyboard & springs stationery to center!
-  //     2) If keyboard is already closed -> swipe-down returns smoothly to Voice stage!
+  // Full-window 120fps GPU bidirectional swipe between Voice ("口述") & Write ("落纸"):
+  // - Swipe UP or DOWN in either mode smoothly toggles Voice <-> Write (zero directional friction!)
+  // - Hard keyboard lock: while in Write mode with keyboard up or textarea focused, swipe switching is completely disabled!
+  // - Zero React setState calls during drag -> sustains native 120Hz ProMotion smoothness.
   useEffect(() => {
-    if (hasProposals || recording || transcribing) {
-      setLiveModePullY(0);
-      setIsDraggingMode(false);
+    if (!isIdleStage) {
+      modeDragY.set(0);
       return;
     }
+
+    const isWriteKeyboardLocked = () =>
+      inputModeRef.current === 'write' &&
+      (writeKeyboardActiveRef.current || keyboardOpenRef.current);
 
     const dampMode = (dy: number) => {
       const sign = Math.sign(dy);
       const abs = Math.abs(dy);
-      const favorable =
-        (inputModeRef.current === 'voice' && dy < 0) || (inputModeRef.current === 'write' && dy > 0);
-      const scale = favorable ? 1.0 : 0.22;
-      return sign * Math.min(108, Math.pow(abs, 0.88) * 1.1 * scale);
+      return sign * Math.min(96, Math.pow(abs, 0.88) * 1.08);
     };
 
     const isBlockedControl = (target: EventTarget | null) => {
       if (!(target instanceof HTMLElement)) return false;
       if (target.closest('[role="dialog"], header, nav')) return true;
-      // Allow vertical swipe-to-draw right across the hero mic & stationery canvases!
+      // Allow vertical swipe right across the hero mic & stationery canvases!
       if (target.closest('[data-mic-hero="true"], [data-write-art="true"]')) return false;
       return Boolean(target.closest('button, a'));
     };
@@ -193,6 +211,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
     };
 
     const startModeGesture = (x: number, y: number, target: EventTarget | null) => {
+      if (isWriteKeyboardLocked()) return;
       if (isBlockedControl(target)) return;
       modeGestureRef.current = {
         active: true,
@@ -207,6 +226,12 @@ export const CatchView: React.FC<CatchViewProps> = ({
     const moveModeGesture = (x: number, y: number, target: EventTarget | null, prevent?: () => void) => {
       const g = modeGestureRef.current;
       if (!g.active) return;
+      if (isWriteKeyboardLocked()) {
+        g.active = false;
+        modeDragY.set(0);
+        return;
+      }
+
       const dx = x - g.startedX;
       const dy = y - g.startedY;
 
@@ -221,12 +246,11 @@ export const CatchView: React.FC<CatchViewProps> = ({
           return;
         }
         g.claimedVertical = true;
-        setIsDraggingMode(true);
       }
 
       prevent?.();
       g.lastRawDy = dy;
-      setLiveModePullY(dampMode(dy));
+      modeDragY.set(dampMode(dy));
     };
 
     const endModeGesture = () => {
@@ -248,23 +272,18 @@ export const CatchView: React.FC<CatchViewProps> = ({
         window.addEventListener('click', swallowClick, { capture: true, once: true });
         window.setTimeout(() => window.removeEventListener('click', swallowClick, { capture: true }), 90);
 
-        if (curr === 'voice' && (dy < -36 || velocity < -0.24)) {
-          playCardShuffle('up', settings.soundEnabled, settings.hapticsEnabled);
-          onChangeInputMode('write');
-        } else if (curr === 'write' && (dy > 26 || velocity > 0.22)) {
-          // Two-stage silky swipe-down:
-          // Stage 1: dismiss keyboard first (stationery springs back to stage center);
-          // Stage 2: when keyboard is closed, return to Voice stage!
-          const consumedByKeyboard = dismissWriteKeyboardRef.current?.() ?? false;
-          if (!consumedByKeyboard && (dy > 36 || velocity > 0.24)) {
-            playCardShuffle('down', settings.soundEnabled, settings.hapticsEnabled);
-            onChangeInputMode('voice');
-          }
+        const passedThreshold = Math.abs(dy) > 32 || Math.abs(velocity) > 0.22;
+        if (passedThreshold && !isWriteKeyboardLocked()) {
+          const dir: -1 | 1 = dy < 0 ? -1 : 1;
+          lastSwipeDirRef.current = dir;
+          modeDragY.set(0);
+          playCardShuffle(dir < 0 ? 'up' : 'down', settings.soundEnabled, settings.hapticsEnabled);
+          onChangeInputMode(curr === 'voice' ? 'write' : 'voice');
+          return;
         }
       }
 
-      setIsDraggingMode(false);
-      setLiveModePullY(0);
+      animate(modeDragY, 0, { type: 'spring', stiffness: 420, damping: 32, mass: 0.7 });
     };
 
     const onTouchStart = (e: TouchEvent) => {
@@ -287,24 +306,18 @@ export const CatchView: React.FC<CatchViewProps> = ({
     const onMouseUp = () => endModeGesture();
 
     const onWheel = (e: WheelEvent) => {
+      if (isWriteKeyboardLocked()) return;
       if (e.target instanceof HTMLElement && e.target.closest('[role="dialog"]')) return;
       if (e.target instanceof HTMLElement && e.target.closest('textarea')) return;
       const now = Date.now();
       if (now - modeWheelLockRef.current < 480) return;
       if (Math.abs(e.deltaY) < 28) return;
 
-      if (inputModeRef.current === 'voice' && e.deltaY > 28) {
-        modeWheelLockRef.current = now;
-        playCardShuffle('up', settings.soundEnabled, settings.hapticsEnabled);
-        onChangeInputMode('write');
-      } else if (inputModeRef.current === 'write' && e.deltaY < -28) {
-        modeWheelLockRef.current = now;
-        const consumed = dismissWriteKeyboardRef.current?.() ?? false;
-        if (!consumed) {
-          playCardShuffle('down', settings.soundEnabled, settings.hapticsEnabled);
-          onChangeInputMode('voice');
-        }
-      }
+      modeWheelLockRef.current = now;
+      const dir: -1 | 1 = e.deltaY > 0 ? -1 : 1;
+      lastSwipeDirRef.current = dir;
+      playCardShuffle(dir < 0 ? 'up' : 'down', settings.soundEnabled, settings.hapticsEnabled);
+      onChangeInputMode(inputModeRef.current === 'voice' ? 'write' : 'voice');
     };
 
     window.addEventListener('touchstart', onTouchStart, { passive: true });
@@ -326,7 +339,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('wheel', onWheel);
     };
-  }, [hasProposals, recording, transcribing, settings.soundEnabled, settings.hapticsEnabled, onChangeInputMode]);
+  }, [isIdleStage, modeDragY, settings.soundEnabled, settings.hapticsEnabled, onChangeInputMode]);
 
   // Full-window swipe-up (to Idea) & swipe-down (back to Todo) across the ENTIRE stage!
   useEffect(() => {
@@ -341,7 +354,6 @@ export const CatchView: React.FC<CatchViewProps> = ({
     const damp = (dy: number) => {
       const sign = Math.sign(dy);
       const abs = Math.abs(dy);
-      // Slight extra resistance in the non-flip direction, silky travel in the flip direction
       const favorable = (activeKindRef.current === 'todo' && dy < 0) || (activeKindRef.current === 'idea' && dy > 0);
       const scale = favorable ? 1.0 : 0.32;
       return sign * Math.min(115, Math.pow(abs, 0.88) * 1.12 * scale);
@@ -392,7 +404,6 @@ export const CatchView: React.FC<CatchViewProps> = ({
         }
         g.claimedVertical = true;
         setIsDraggingDeck(true);
-        // Blur active input if user intentionally drags to shuffle cards
         if (document.activeElement instanceof HTMLElement && document.activeElement.tagName === 'TEXTAREA') {
           document.activeElement.blur();
         }
@@ -414,7 +425,6 @@ export const CatchView: React.FC<CatchViewProps> = ({
         const dy = g.lastRawDy;
         const curr = activeKindRef.current;
 
-        // Prevent a trailing synthetic click on the back card right after a full-window drag
         const swallowClick = (ev: MouseEvent) => {
           ev.stopPropagation();
           ev.preventDefault();
@@ -445,7 +455,6 @@ export const CatchView: React.FC<CatchViewProps> = ({
     };
     const onTouchEnd = () => endGesture();
 
-    // Mouse drag support anywhere in the ENTIRE browser window (including side margins!)
     const onMouseDown = (e: MouseEvent) => {
       if (e.button !== 0) return;
       startGesture(e.clientX, e.clientY, e.target);
@@ -455,7 +464,6 @@ export const CatchView: React.FC<CatchViewProps> = ({
     };
     const onMouseUp = () => endGesture();
 
-    // Desktop trackpad / wheel support anywhere in the ENTIRE browser window
     const onWheel = (e: WheelEvent) => {
       if (deckEditingRef.current) return;
       if (e.target instanceof HTMLElement && e.target.closest('[role="dialog"]')) return;
@@ -533,7 +541,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
     setJustFoldedBanner(msg);
     window.setTimeout(() => {
       setJustFoldedBanner((curr) => (curr === msg ? null : curr));
-    }, 2400);
+    }, 2600);
   };
 
   const commitActiveCardToBox = () => {
@@ -624,7 +632,6 @@ export const CatchView: React.FC<CatchViewProps> = ({
     durationSec: number,
     fallbackTranscript: string
   ) => {
-    // Prefer cloud multimodal transcription (Gemini Flash / SenseVoice) whenever we have real recorded audio
     if (audioBlob && audioBlob.size > 0 && settings.voiceEngine !== 'local') {
       setTranscribing(true);
       setStatusNotice(null);
@@ -650,21 +657,19 @@ export const CatchView: React.FC<CatchViewProps> = ({
       }
 
       if (cloud.code === 'INVALID_PASSCODE') {
-        // Hold onto the recorded audio so after entering passcode we transcribe immediately with zero loss!
         pendingRetryAudioRef.current = { audioBlob, mimeType, durationSec, fallbackTranscript };
         setNeedsPasscodeRetry(true);
         setStatusNotice('需先填入专属暗号解锁云端转写（刚才这段原声已为你暂存，不会丢失）');
         return;
       }
 
-      // If backend simply has no key configured yet, fall back gracefully to local transcript or whisper notice
       if (cloud.code !== 'NO_PROVIDER') {
         setStatusNotice(cloud.message);
       }
     }
 
     if (!fallbackTranscript && !audioBlob) {
-      setStatusNotice('未识别到文字，可上滑切「落纸」或点左下「演示说一句」体验');
+      setStatusNotice('未识别到文字，可上下滑切「落纸」或点左下「演示说一句」体验');
       return;
     }
 
@@ -789,57 +794,65 @@ export const CatchView: React.FC<CatchViewProps> = ({
   const formatTimer = (sec: number) =>
     `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
 
-  // Fullscreen Write Stage when user is in 'write' mode and not currently shuffling cards
-  if (inputMode === 'write' && !hasProposals && !recording) {
-    return (
-      <WriteStageView
-        settings={settings}
-        draft={writeDraft}
-        keyboardOpen={keyboardOpen}
-        liveModePullY={liveModePullY}
-        isDraggingMode={isDraggingMode}
-        dismissKeyboardRef={dismissWriteKeyboardRef}
-        onDraftChange={setWriteDraft}
-        onSwitchToVoice={() => {
-          playCardShuffle('down', settings.soundEnabled, settings.hapticsEnabled);
-          onChangeInputMode('voice');
-        }}
-        onSubmitWrite={handleSubmitWrite}
-      />
-    );
-  }
-
-  const voiceUpProgress =
-    !hasProposals && !recording && !transcribing ? Math.max(0, Math.min(1, -liveModePullY / 64)) : 0;
+  const writeRightSlot =
+    inputMode === 'write' ? (
+      <>
+        {writeDraft.trim().length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setWriteDraft('');
+              focusWriteTextareaRef.current?.();
+            }}
+            className="text-[11px] opacity-60 hover:opacity-100 cursor-pointer transition-opacity"
+            style={{ color: skin.muted }}
+          >
+            清空
+          </button>
+        )}
+        {writeDraft.trim().length > 0 && (
+          <span className="text-[11px] tabular-nums opacity-55" style={{ color: skin.muted }}>
+            {writeDraft.length} 字
+          </span>
+        )}
+        {writeKeyboardActive && (
+          <button
+            type="button"
+            onClick={() => blurWriteTextareaRef.current?.()}
+            className="inline-flex items-center gap-0.5 text-[11px] px-2 py-0.5 rounded-full border cursor-pointer transition-opacity hover:opacity-100 opacity-80"
+            style={{
+              borderColor: skin.surfaceBorder,
+              backgroundColor: skin.surface,
+              color: skin.muted,
+            }}
+          >
+            <ChevronDown className="w-3 h-3" />
+            <span>收起</span>
+          </button>
+        )}
+      </>
+    ) : undefined;
 
   return (
-    <motion.div
+    <div
       ref={deckRootRef}
-      initial={false}
-      animate={{
-        y: !hasProposals && !recording && !transcribing ? liveModePullY * 0.44 : 0,
-        opacity: !hasProposals && !recording && !transcribing ? 1 - voiceUpProgress * 0.16 : 1,
-      }}
-      transition={
-        isDraggingMode
-          ? { type: 'tween', duration: 0.04, ease: 'linear' }
-          : { type: 'spring', stiffness: 280, damping: 28, mass: 0.85 }
-      }
-      className="flex-1 flex flex-col justify-between min-h-0 px-6 pt-1.5 pb-4 relative overflow-x-hidden"
+      className="flex-1 flex flex-col min-h-0 px-6 pt-1.5 pb-4 relative overflow-hidden"
     >
-      {/* Upper Editorial Header: U03 Dry-Brush Mode Rail in idle, crisp status eyebrow while recording/transcribing/shuffling */}
-      <div className="min-h-[96px] flex flex-col justify-start relative z-10">
-        {!recording && !transcribing && !hasProposals ? (
+      {/* Persistent Shared Top Editorial Eyebrow (NEVER unmounts across Voice <-> Write!) */}
+      <div className="shrink-0 relative z-20">
+        {isIdleStage ? (
           <EditorialModeRail
-            mode="voice"
+            mode={inputMode}
             inkColor={skin.ink}
             mutedColor={skin.muted}
             isDark={skin.isDark}
-            swipeProgress={voiceUpProgress}
+            dragY={modeDragY}
+            rightSlot={writeRightSlot}
             onSelect={(next) => {
-              if (next === 'write') {
-                playCardShuffle('up', settings.soundEnabled, settings.hapticsEnabled);
-                onChangeInputMode('write');
+              if (next !== inputMode) {
+                lastSwipeDirRef.current = next === 'write' ? -1 : 1;
+                playCardShuffle(next === 'write' ? 'up' : 'down', settings.soundEnabled, settings.hapticsEnabled);
+                onChangeInputMode(next);
               }
             }}
           />
@@ -871,348 +884,361 @@ export const CatchView: React.FC<CatchViewProps> = ({
             )}
           </div>
         )}
+      </div>
 
-        <div className="mt-2">
-          <AnimatePresence mode="wait">
-            {recording ? (
-              <motion.div
-                key="hdr-rec"
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.18 }}
-              >
-                <p
-                  className="font-editorial text-[21px] sm:text-[23px] leading-[1.58] line-clamp-3"
-                  style={{ color: skin.ink }}
+      {/* Dual Pre-Warmed Persistent Stage Layers (120fps GPU Paper Crossfade, ZERO Canvas teardown!) */}
+      <motion.div
+        className="relative flex-1 min-h-0 will-change-transform"
+        style={{
+          y: stageDragY,
+          opacity: stageDragOpacity,
+          scale: stageDragScale,
+        }}
+      >
+        {/* LAYER 1: Voice Stage + A13 Shuffle Deck */}
+        <motion.div
+          aria-hidden={!voiceLayerActive}
+          initial={false}
+          animate={{
+            opacity: voiceLayerActive ? 1 : 0,
+            y: voiceLayerActive ? 0 : lastSwipeDirRef.current * 18,
+            scale: voiceLayerActive ? 1 : 0.985,
+          }}
+          transition={{ duration: 0.21, ease: [0.22, 1, 0.36, 1] }}
+          style={{
+            pointerEvents: voiceLayerActive ? 'auto' : 'none',
+            zIndex: voiceLayerActive ? 2 : 1,
+          }}
+          className="absolute inset-0 flex flex-col justify-between min-h-0 will-change-transform"
+        >
+          {/* Voice Headline / Live Transcript / Status Notice */}
+          <div className="pt-2 shrink-0 relative z-10">
+            <AnimatePresence mode="wait">
+              {recording ? (
+                <motion.div
+                  key="hdr-rec"
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.18 }}
                 >
-                  {liveText || '我在听，请随口说…'}
-                  <span
-                    className="inline-block ml-0.5 animate-pulse font-normal"
-                    style={{ color: skin.accent }}
+                  <p
+                    className="font-editorial text-[21px] sm:text-[23px] leading-[1.58] line-clamp-3"
+                    style={{ color: skin.ink }}
                   >
-                    |
-                  </span>
-                </p>
-                <div className="flex flex-wrap gap-2 mt-3 min-h-[24px]">
-                  {liveHints.hasTodo && (
+                    {liveText || '我在听，请随口说…'}
                     <span
-                      className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full border"
-                      style={{
-                        borderColor: skin.surfaceBorder,
-                        backgroundColor: skin.accentSoft,
-                        color: skin.ink,
-                      }}
+                      className="inline-block ml-0.5 animate-pulse font-normal"
+                      style={{ color: skin.accent }}
                     >
-                      <EmblemIcon id={settings.todoEmblemId} size={13} darkSurface={skin.isDark} />
-                      含行动 / 时间线索
+                      |
                     </span>
-                  )}
-                  {liveHints.hasIdea && (
-                    <span
-                      className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full border"
-                      style={{
-                        borderColor: skin.surfaceBorder,
-                        backgroundColor: skin.surface,
-                        color: skin.muted,
-                      }}
-                    >
-                      <EmblemIcon id={settings.ideaEmblemId} size={13} darkSurface={skin.isDark} />
-                      含灵感引文线索
-                    </span>
-                  )}
-                </div>
-              </motion.div>
-            ) : transcribing ? (
-              <motion.div
-                key="hdr-transcribing"
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.2 }}
-              >
-                <h1
-                  className="font-editorial text-[24px] sm:text-[26px] leading-[1.35] font-medium tracking-[-0.015em]"
-                  style={{ color: skin.ink }}
+                  </p>
+                  <div className="flex flex-wrap gap-2 mt-3 min-h-[24px]">
+                    {liveHints.hasTodo && (
+                      <span
+                        className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full border"
+                        style={{
+                          borderColor: skin.surfaceBorder,
+                          backgroundColor: skin.accentSoft,
+                          color: skin.ink,
+                        }}
+                      >
+                        <EmblemIcon id={settings.todoEmblemId} size={13} darkSurface={skin.isDark} />
+                        含行动 / 时间线索
+                      </span>
+                    )}
+                    {liveHints.hasIdea && (
+                      <span
+                        className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full border"
+                        style={{
+                          borderColor: skin.surfaceBorder,
+                          backgroundColor: skin.surface,
+                          color: skin.muted,
+                        }}
+                      >
+                        <EmblemIcon id={settings.ideaEmblemId} size={13} darkSurface={skin.isDark} />
+                        含灵感引文线索
+                      </span>
+                    )}
+                  </div>
+                </motion.div>
+              ) : transcribing ? (
+                <motion.div
+                  key="hdr-transcribing"
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.2 }}
                 >
-                  正在听清你的原声，
-                  <br />
-                  <span className="opacity-65">轻轻折成一张纸笺…</span>
-                </h1>
-              </motion.div>
-            ) : hasProposals ? (
-              <motion.div
-                key={`hdr-deck-${activeKind}`}
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.2 }}
-              >
-                <h1
-                  className="font-editorial text-[24px] sm:text-[26px] leading-[1.32] font-medium tracking-[-0.015em]"
-                  style={{ color: skin.ink }}
+                  <h1
+                    className="font-editorial text-[24px] sm:text-[26px] leading-[1.35] font-medium tracking-[-0.015em]"
+                    style={{ color: skin.ink }}
+                  >
+                    正在听清你的原声，
+                    <br />
+                    <span className="opacity-65">轻轻折成一张纸笺…</span>
+                  </h1>
+                </motion.div>
+              ) : hasProposals ? (
+                <motion.div
+                  key={`hdr-deck-${activeKind}`}
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.2 }}
                 >
-                  {activeKind === 'todo' ? '存为一张待办' : '留作一句灵感'}
-                </h1>
-              </motion.div>
-            ) : (
-              <motion.div
-                key="hdr-idle"
-                initial={{ opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -4 }}
-                transition={{ duration: 0.2 }}
-              >
-                <h1
-                  className="font-editorial text-[26px] sm:text-[28px] leading-[1.3] font-medium tracking-[-0.015em]"
-                  style={{ color: skin.ink }}
+                  <h1
+                    className="font-editorial text-[24px] sm:text-[26px] leading-[1.32] font-medium tracking-[-0.015em]"
+                    style={{ color: skin.ink }}
+                  >
+                    {activeKind === 'todo' ? '存为一张待办' : '留作一句灵感'}
+                  </h1>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="hdr-idle"
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.2 }}
                 >
-                  此刻脑子里，
-                  <br />
-                  刚闪过什么念头？
-                </h1>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
+                  <h1
+                    className="font-editorial text-[26px] sm:text-[28px] leading-[1.3] font-medium tracking-[-0.015em]"
+                    style={{ color: skin.ink }}
+                  >
+                    此刻脑子里，
+                    <br />
+                    刚闪过什么念头？
+                  </h1>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
-        {statusNotice && (
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <p className="text-[11.5px] leading-relaxed opacity-85" style={{ color: skin.accent }}>
-              {statusNotice}
-            </p>
-            {needsPasscodeRetry && (
-              <button
-                type="button"
-                onClick={onOpenVoiceSettings}
-                className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full cursor-pointer transition-opacity hover:opacity-90"
-                style={{ backgroundColor: skin.ink, color: skin.bg }}
-              >
-                <Lock className="w-3 h-3" />
-                <span>填暗号并重试</span>
-              </button>
+            {statusNotice && (
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <p className="text-[11.5px] leading-relaxed opacity-85" style={{ color: skin.accent }}>
+                  {statusNotice}
+                </p>
+                {needsPasscodeRetry && (
+                  <button
+                    type="button"
+                    onClick={onOpenVoiceSettings}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full cursor-pointer transition-opacity hover:opacity-90"
+                    style={{ backgroundColor: skin.ink, color: skin.bg }}
+                  >
+                    <Lock className="w-3 h-3" />
+                    <span>填暗号并重试</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
-        )}
-      </div>
 
-      {/* Center Stage: Interactive Hand-Drawn Mic OR A13 Fan Shuffle Deck */}
-      <div className="flex-1 flex items-center justify-center relative my-1 min-h-[320px]">
-        <AnimatePresence mode="wait">
-          {hasProposals && proposals ? (
-            <motion.div
-              key="a13-deck"
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.96 }}
-              transition={{ duration: 0.24 }}
-              className="w-full flex items-center justify-center"
-            >
-              <ShuffleDeckStage
-                proposals={proposals}
-                activeKind={activeKind}
-                skin={skin}
-                todoEmblemId={settings.todoEmblemId}
-                ideaEmblemId={settings.ideaEmblemId}
-                soundEnabled={settings.soundEnabled}
-                hapticsEnabled={settings.hapticsEnabled}
-                pendingAudioBlob={pendingAudioBlob}
-                flushingToBox={flushingToBox}
-                liveSwipeY={liveSwipeY}
-                isDraggingDeck={isDraggingDeck}
-                onEditingChange={(ed) => {
-                  deckEditingRef.current = ed;
-                }}
-                onChangeKind={setActiveKind}
-                onUpdateTodo={handleUpdateTodo}
-                onUpdateIdea={handleUpdateIdea}
-              />
-            </motion.div>
-          ) : (
-            <motion.div
-              key="mic-hero"
-              initial={{ opacity: 0, scale: 0.94 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.9 }}
-              transition={{ duration: 0.22 }}
-              className="flex items-center justify-center"
-            >
-              <MicStageCanvas
-                skinId={settings.skinId}
-                recording={recording}
-                liveLevel={liveLevel}
-                onPressStart={() => playPressThock(settings.soundEnabled, settings.hapticsEnabled)}
-                onTapToggle={() => {
-                  if (recording) {
-                    finishRecording();
-                  } else {
-                    startRecording();
-                  }
-                }}
-                onHoldRelease={() => {
-                  if (recording) {
-                    finishRecording();
-                  }
-                }}
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
-
-      {/* Bottom Whisper-Quiet Controls */}
-      <div className="space-y-3 relative z-20">
-        {hasProposals ? (
-          <motion.div
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="flex items-center justify-between gap-3 pt-1"
+          {/* Center-Lower Stage: Ergonomic Low-Gravity Thumb-Zone Mic (M11–M20) OR Centered A13 Fan Deck */}
+          <div
+            className={`flex-1 flex flex-col items-center relative min-h-0 ${
+              hasProposals ? 'justify-center my-1' : 'justify-end pb-[clamp(22px,6.2dvh,64px)]'
+            }`}
           >
-            <div className="flex items-center gap-4 text-[12.5px]">
-              <button
-                type="button"
-                onClick={discardProposals}
-                className="py-2 cursor-pointer opacity-65 hover:opacity-100 transition-opacity"
-                style={{ color: skin.muted }}
-              >
-                放弃
-              </button>
-              <button
-                type="button"
-                onClick={restartCapture}
-                className="py-2 cursor-pointer opacity-75 hover:opacity-100 transition-opacity"
-                style={{ color: skin.muted }}
-              >
-                {proposalOrigin === 'write' ? '重写' : '重说'}
-              </button>
-            </div>
-
-            <motion.button
-              type="button"
-              whileTap={{ scale: 0.95 }}
-              onClick={commitActiveCardToBox}
-              className="px-6 py-2.5 rounded-full text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-92 shadow-[0_6px_18px_rgba(20,20,19,0.12)]"
-              style={{
-                backgroundColor: skin.ink,
-                color: skin.bg,
-              }}
-            >
-              收进纸盒
-            </motion.button>
-          </motion.div>
-        ) : (
-          <>
-            <div
-              className="flex items-center justify-between gap-3 text-[12px]"
-              style={{ color: skin.muted }}
-            >
-              <div className="min-w-[76px]">
-                {recording ? (
-                  <button
-                    type="button"
-                    onClick={cancelRecording}
-                    className="hover:opacity-100 opacity-80 cursor-pointer py-1"
-                    style={{ color: skin.muted }}
-                  >
-                    取消
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={runDemoSpeech}
-                    className="inline-flex items-center gap-1 hover:opacity-100 opacity-75 cursor-pointer py-1"
-                    style={{ color: skin.muted }}
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>演示说一句</span>
-                  </button>
-                )}
-              </div>
-
-              <div
-                className="font-editorial text-[12px] tracking-[0.04em] inline-flex items-center gap-1.5 transition-opacity"
-                style={{ color: voiceUpProgress > 0.5 ? skin.accent : skin.ink }}
-              >
-                {recording ? (
-                  <span>轻点或松手 · 成笺</span>
-                ) : voiceUpProgress > 0.55 ? (
-                  <>
-                    <ArrowUp className="w-3.5 h-3.5" />
-                    <span>松手抽入落纸</span>
-                  </>
-                ) : (
-                  <span>轻点说话 · 上滑落纸</span>
-                )}
-              </div>
-
-              <div className="min-w-[76px]" aria-hidden="true" />
-            </div>
-
-            {/* Just-folded celebration toast or subtle peeking latest card with custom hand-drawn emblem */}
             <AnimatePresence mode="wait">
-              {justFoldedBanner ? (
+              {hasProposals && proposals ? (
+                <motion.div
+                  key="a13-deck"
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.96 }}
+                  transition={{ duration: 0.24 }}
+                  className="w-full flex items-center justify-center"
+                >
+                  <ShuffleDeckStage
+                    proposals={proposals}
+                    activeKind={activeKind}
+                    skin={skin}
+                    todoEmblemId={settings.todoEmblemId}
+                    ideaEmblemId={settings.ideaEmblemId}
+                    soundEnabled={settings.soundEnabled}
+                    hapticsEnabled={settings.hapticsEnabled}
+                    pendingAudioBlob={pendingAudioBlob}
+                    flushingToBox={flushingToBox}
+                    liveSwipeY={liveSwipeY}
+                    isDraggingDeck={isDraggingDeck}
+                    onEditingChange={(ed) => {
+                      deckEditingRef.current = ed;
+                    }}
+                    onChangeKind={setActiveKind}
+                    onUpdateTodo={handleUpdateTodo}
+                    onUpdateIdea={handleUpdateIdea}
+                  />
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="mic-hero"
+                  initial={{ opacity: 0, scale: 0.94 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.9 }}
+                  transition={{ duration: 0.22 }}
+                  className="flex items-center justify-center"
+                >
+                  <MicStageCanvas
+                    skinId={settings.skinId}
+                    recording={recording}
+                    paused={!voiceLayerActive || hasProposals}
+                    liveLevel={liveLevel}
+                    onPressStart={() => playPressThock(settings.soundEnabled, settings.hapticsEnabled)}
+                    onTapToggle={() => {
+                      if (recording) {
+                        finishRecording();
+                      } else {
+                        startRecording();
+                      }
+                    }}
+                    onHoldRelease={() => {
+                      if (recording) {
+                        finishRecording();
+                      }
+                    }}
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
+          {/* Bottom Whisper-Quiet Row (freed from static peek-card so thumb owns the lower stage!) */}
+          <div className="shrink-0 relative z-20 pt-1">
+            {hasProposals ? (
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="flex items-center justify-between gap-3 pt-1"
+              >
+                <div className="flex items-center gap-4 text-[12.5px]">
+                  <button
+                    type="button"
+                    onClick={discardProposals}
+                    className="py-2 cursor-pointer opacity-65 hover:opacity-100 transition-opacity"
+                    style={{ color: skin.muted }}
+                  >
+                    放弃
+                  </button>
+                  <button
+                    type="button"
+                    onClick={restartCapture}
+                    className="py-2 cursor-pointer opacity-75 hover:opacity-100 transition-opacity"
+                    style={{ color: skin.muted }}
+                  >
+                    {proposalOrigin === 'write' ? '重写' : '重说'}
+                  </button>
+                </div>
+
                 <motion.button
-                  key="folded-toast"
                   type="button"
-                  onClick={onOpenBox}
-                  initial={{ opacity: 0, y: 10, scale: 0.97 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: -6 }}
-                  className="w-full py-2.5 px-4 rounded-2xl border flex items-center justify-between text-[12.5px] cursor-pointer"
+                  whileTap={{ scale: 0.95 }}
+                  onClick={commitActiveCardToBox}
+                  className="px-6 py-2.5 rounded-full text-[13px] font-medium cursor-pointer transition-opacity hover:opacity-92 shadow-[0_6px_18px_rgba(20,20,19,0.12)]"
                   style={{
                     backgroundColor: skin.ink,
                     color: skin.bg,
-                    borderColor: skin.ink,
                   }}
                 >
-                  <span className="font-editorial">✦ {justFoldedBanner}</span>
-                  <span className="text-[11px] opacity-80">翻开纸盒 →</span>
+                  收进纸盒
                 </motion.button>
-              ) : latestNote && !recording ? (
-                <motion.button
-                  key="peek-card"
-                  type="button"
-                  onClick={onOpenBox}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0 }}
-                  className="w-full text-left py-2.5 px-3.5 rounded-2xl border flex items-center justify-between gap-3 cursor-pointer transition-opacity hover:opacity-95"
-                  style={{
-                    backgroundColor: skin.surface,
-                    borderColor: skin.surfaceBorder,
-                    color: skin.ink,
-                  }}
-                >
-                  <div className="min-w-0">
-                    <div className="text-[10px] flex items-center gap-1.5" style={{ color: skin.muted }}>
-                      <EmblemIcon
-                        id={latestNote.category === 'todo' ? settings.todoEmblemId : settings.ideaEmblemId}
-                        size={14}
-                        darkSurface={skin.isDark}
-                      />
-                      刚刚折好 · {latestNote.category === 'todo' ? '待办' : '灵感'}
-                    </div>
-                    <div className="font-editorial text-[13.5px] truncate mt-0.5" style={{ color: skin.ink }}>
-                      {latestNote.title || latestNote.content}
-                    </div>
-                  </div>
-                  {latestNote.audioDurationSec ? (
-                    <span
-                      className="shrink-0 inline-flex items-center gap-1 text-[10.5px] px-2 py-0.5 rounded-full"
-                      style={{ backgroundColor: skin.accentSoft, color: skin.ink }}
+              </motion.div>
+            ) : (
+              <div
+                className="flex items-center justify-between gap-3 text-[12px] min-h-[28px]"
+                style={{ color: skin.muted }}
+              >
+                <div className="min-w-[80px]">
+                  {recording ? (
+                    <button
+                      type="button"
+                      onClick={cancelRecording}
+                      className="hover:opacity-100 opacity-80 cursor-pointer py-1"
+                      style={{ color: skin.muted }}
                     >
-                      <Play className="w-2.5 h-2.5 fill-current" />
-                      {formatDuration(latestNote.audioDurationSec)}
-                    </span>
-                  ) : null}
-                </motion.button>
-              ) : (
-                <div className="h-[52px]" />
-              )}
-            </AnimatePresence>
-          </>
+                      取消
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      tabIndex={voiceLayerActive ? 0 : -1}
+                      onClick={runDemoSpeech}
+                      className="inline-flex items-center gap-1 hover:opacity-100 opacity-75 cursor-pointer py-1"
+                      style={{ color: skin.muted }}
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>演示说一句</span>
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  className="font-editorial text-[12px] tracking-[0.04em] inline-flex items-center gap-1.5 opacity-80"
+                  style={{ color: skin.ink }}
+                >
+                  {recording ? <span>轻点或松手 · 成笺</span> : <span>轻点说话 · 上下滑落纸</span>}
+                </div>
+
+                <div className="min-w-[80px]" aria-hidden="true" />
+              </div>
+            )}
+          </div>
+        </motion.div>
+
+        {/* LAYER 2: Write Stage (Pre-warmed, zero teardown, RAF auto-paused when hidden) */}
+        <motion.div
+          aria-hidden={!writeLayerActive}
+          initial={false}
+          animate={{
+            opacity: writeLayerActive ? 1 : 0,
+            y: writeLayerActive ? 0 : lastSwipeDirRef.current * -18,
+            scale: writeLayerActive ? 1 : 0.985,
+          }}
+          transition={{ duration: 0.21, ease: [0.22, 1, 0.36, 1] }}
+          style={{
+            pointerEvents: writeLayerActive ? 'auto' : 'none',
+            zIndex: writeLayerActive ? 2 : 1,
+          }}
+          className="absolute inset-0 flex flex-col min-h-0 will-change-transform"
+        >
+          <WriteStageView
+            active={writeLayerActive}
+            settings={settings}
+            draft={writeDraft}
+            keyboardOpen={keyboardOpen}
+            focusTextareaRef={focusWriteTextareaRef}
+            blurTextareaRef={blurWriteTextareaRef}
+            onKeyboardActiveChange={handleWriteKeyboardActiveChange}
+            onDraftChange={setWriteDraft}
+            onSubmitWrite={handleSubmitWrite}
+          />
+        </motion.div>
+      </motion.div>
+
+      {/* Ephemeral Just-Folded Toast (floats for 2.6s without pushing mic upward!) */}
+      <AnimatePresence>
+        {justFoldedBanner && (
+          <motion.button
+            key="folded-toast"
+            type="button"
+            onClick={onOpenBox}
+            initial={{ opacity: 0, y: 12, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 8, scale: 0.97 }}
+            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+            className="absolute left-6 right-6 bottom-12 z-30 py-2.5 px-4 rounded-2xl border flex items-center justify-between text-[12.5px] cursor-pointer shadow-[0_10px_28px_rgba(20,20,19,0.16)]"
+            style={{
+              backgroundColor: skin.ink,
+              color: skin.bg,
+              borderColor: skin.ink,
+            }}
+          >
+            <span className="font-editorial">✦ {justFoldedBanner}</span>
+            <span className="text-[11px] opacity-80">翻开纸盒 →</span>
+          </motion.button>
         )}
-      </div>
-    </motion.div>
+      </AnimatePresence>
+    </div>
   );
 };

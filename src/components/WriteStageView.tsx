@@ -1,13 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { ArrowDown, ArrowRight, ChevronDown } from 'lucide-react';
-import { EditorialModeRail } from './EditorialModeRail';
+import { ArrowRight, ArrowUpDown } from 'lucide-react';
 import { drawWriteSkin, getWriteFoleyStyle, getWriteSkinMeta } from '../engine/writeSkins';
-import { playKeystrokeFoley, playSkinTick } from '../engine/soundFoley';
+import { playKeystrokeFoley } from '../engine/soundFoley';
 import type { FoldSettings, WriteSkinId } from '../types/fold';
 
 interface WriteArtCanvasProps {
   skinId: WriteSkinId;
+  paused?: boolean;
   energyRef: React.MutableRefObject<number>;
   keyPulseRef: React.MutableRefObject<number>;
   charProgressRef: React.MutableRefObject<number>;
@@ -17,6 +17,7 @@ interface WriteArtCanvasProps {
 
 const WriteArtCanvas: React.FC<WriteArtCanvasProps> = ({
   skinId,
+  paused = false,
   energyRef,
   keyPulseRef,
   charProgressRef,
@@ -38,6 +39,18 @@ const WriteArtCanvas: React.FC<WriteArtCanvasProps> = ({
     if (canvas.width !== dim || canvas.height !== dim) {
       canvas.width = dim;
       canvas.height = dim;
+    }
+
+    // Draw one warm idle frame when paused so switching to Write has zero blank frame
+    if (paused) {
+      drawWriteSkin(ctx, canvas.width, canvas.height, {
+        skinId: skinRef.current,
+        time: 0,
+        energy: 0,
+        charProgress: charProgressRef.current,
+        keyPulse: 0,
+      });
+      return;
     }
 
     let raf = 0;
@@ -62,34 +75,34 @@ const WriteArtCanvas: React.FC<WriteArtCanvasProps> = ({
 
     raf = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(raf);
-  }, [sizePx, energyRef, keyPulseRef, charProgressRef]);
+  }, [sizePx, paused, energyRef, keyPulseRef, charProgressRef]);
 
   return <canvas ref={canvasRef} className={`block pointer-events-none ${className}`} />;
 };
 
 interface WriteStageViewProps {
+  active: boolean;
   settings: FoldSettings;
   draft: string;
   keyboardOpen: boolean;
-  liveModePullY: number; // Real-time downward drag offset while returning to Voice
-  isDraggingMode: boolean;
-  dismissKeyboardRef: React.MutableRefObject<(() => boolean) | null>;
+  focusTextareaRef: React.MutableRefObject<(() => void) | null>;
+  blurTextareaRef: React.MutableRefObject<(() => void) | null>;
+  onKeyboardActiveChange: (active: boolean) => void;
   onDraftChange: (text: string) => void;
-  onSwitchToVoice: () => void;
   onSubmitWrite: (rawText: string) => void;
 }
 
 type RetreatMode = 'hero' | 'shrinking' | 'seal';
 
 export const WriteStageView: React.FC<WriteStageViewProps> = ({
+  active,
   settings,
   draft,
   keyboardOpen,
-  liveModePullY,
-  isDraggingMode,
-  dismissKeyboardRef,
+  focusTextareaRef,
+  blurTextareaRef,
+  onKeyboardActiveChange,
   onDraftChange,
-  onSwitchToVoice,
   onSubmitWrite,
 }) => {
   const skin = getWriteSkinMeta(settings.writeSkinId);
@@ -101,33 +114,37 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
   const keyPulseRef = useRef(0);
   const charProgressRef = useRef(0);
 
-  const [stageHeight, setStageHeight] = useState(460);
+  const [stageHeight, setStageHeight] = useState(520);
   const [contentHeight, setContentHeight] = useState(46);
   const [inputFocused, setInputFocused] = useState(false);
 
-  const isKeyboardActive = keyboardOpen || inputFocused;
-  const isKeyboardActiveRef = useRef(isKeyboardActive);
-  isKeyboardActiveRef.current = isKeyboardActive;
+  const isKeyboardActive = active && (keyboardOpen || inputFocused);
 
-  charProgressRef.current = Math.min(1, draft.length / 44);
-
-  // Two-stage swipe-down hook:
-  // Stage 1: If keyboard / textarea is active, first swipe-down gracefully dismisses keyboard & bounces art back to center!
-  // Stage 2: When keyboard is already closed, swipe-down returns smoothly to Voice stage!
   useEffect(() => {
-    dismissKeyboardRef.current = () => {
-      if (isKeyboardActiveRef.current) {
-        playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
-        textareaRef.current?.blur();
-        setInputFocused(false);
-        return true;
-      }
-      return false;
+    onKeyboardActiveChange(isKeyboardActive);
+  }, [isKeyboardActive, onKeyboardActiveChange]);
+
+  // Blur textarea cleanly if stage switches away from write
+  useEffect(() => {
+    if (!active && inputFocused) {
+      textareaRef.current?.blur();
+      setInputFocused(false);
+    }
+  }, [active, inputFocused]);
+
+  useEffect(() => {
+    focusTextareaRef.current = () => textareaRef.current?.focus();
+    blurTextareaRef.current = () => {
+      textareaRef.current?.blur();
+      setInputFocused(false);
     };
     return () => {
-      dismissKeyboardRef.current = null;
+      focusTextareaRef.current = null;
+      blurTextareaRef.current = null;
     };
-  }, [dismissKeyboardRef, settings.soundEnabled, settings.hapticsEnabled]);
+  }, [focusTextareaRef, blurTextareaRef]);
+
+  charProgressRef.current = Math.min(1, draft.length / 44);
 
   useEffect(() => {
     energyRef.current = 0.72;
@@ -136,7 +153,8 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
 
   const measureLayout = useCallback(() => {
     if (stageRef.current) {
-      setStageHeight(stageRef.current.clientHeight);
+      const h = stageRef.current.clientHeight;
+      if (h > 40) setStageHeight(h);
     }
     if (mirrorRef.current) {
       setContentHeight(Math.max(46, mirrorRef.current.scrollHeight));
@@ -144,8 +162,8 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
   }, []);
 
   useEffect(() => {
-    measureLayout();
-  }, [draft, keyboardOpen, measureLayout]);
+    if (active) measureLayout();
+  }, [active, draft, keyboardOpen, measureLayout]);
 
   useEffect(() => {
     const el = stageRef.current;
@@ -159,8 +177,13 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
   const freeSpace = Math.max(0, stageHeight - contentHeight - 12);
   const compactViewport = keyboardOpen || stageHeight < 390;
 
+  // Low-gravity ergonomic thumb-zone placement:
+  // Keeps all 10 W11–W20 stationery pieces anchored in the natural one-hand lower-middle zone (~63–66% of screen),
+  // matching M11–M20 microphones so thumb control stays effortless across iPhone SE -> iPhone 17 Pro Max!
+  const heroArtHeight = Math.max(180, Math.min(216, Math.round(stageHeight * 0.36)));
+
   let retreatMode: RetreatMode = 'hero';
-  let artBoxH = 220;
+  let artBoxH = heroArtHeight;
   let artScale = 1;
   let artOpacity = 1;
 
@@ -171,27 +194,28 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
     artOpacity = 0;
   } else if (compactViewport) {
     retreatMode = 'shrinking';
-    const fitH = Math.min(152, Math.max(92, Math.round(freeSpace * 0.78)));
-    const ratio = (fitH - 88) / 70;
+    const fitH = Math.min(148, Math.max(90, Math.round(freeSpace * 0.78)));
+    const ratio = (fitH - 86) / 68;
     artBoxH = fitH;
-    artScale = Number(Math.max(0.48, Math.min(0.76, 0.48 + ratio * 0.28)).toFixed(3));
-    artOpacity = Number(Math.max(0.82, Math.min(0.98, 0.84 + ratio * 0.14)).toFixed(3));
-  } else if (approxLines >= 3 || freeSpace < 290) {
+    artScale = Number(Math.max(0.48, Math.min(0.75, 0.48 + ratio * 0.27)).toFixed(3));
+    artOpacity = Number(Math.max(0.84, Math.min(0.98, 0.85 + ratio * 0.13)).toFixed(3));
+  } else if (approxLines >= 4 || freeSpace < 250) {
     retreatMode = 'shrinking';
-    const lineRatio = Math.max(0, Math.min(1, 1 - (approxLines - 2) * 0.135));
-    const spaceRatio = Math.max(0, Math.min(1, (freeSpace - 108) / 210));
+    const lineRatio = Math.max(0, Math.min(1, 1 - (approxLines - 3) * 0.14));
+    const spaceRatio = Math.max(0, Math.min(1, (freeSpace - 104) / 180));
     const t = Math.min(lineRatio, spaceRatio);
     artScale = Number((0.48 + t * 0.52).toFixed(3));
-    artBoxH = Math.round(98 + t * 122);
-    artOpacity = Number((0.56 + t * 0.44).toFixed(3));
+    artBoxH = Math.round(96 + t * (heroArtHeight - 96));
+    artOpacity = Number((0.58 + t * 0.42).toFixed(3));
   }
 
+  // Ergonomic low-gravity cushion: keeps stationery comfortably within lower thumb arc without crowding bottom bar
   const heroBottomLift =
     retreatMode === 'hero'
-      ? Math.round(Math.max(54, Math.min(148, (stageHeight - artBoxH - Math.max(82, contentHeight + 28)) * 0.48)))
+      ? Math.round(Math.max(18, Math.min(44, stageHeight * 0.062)))
       : compactViewport
-        ? 8
-        : 12;
+        ? 6
+        : 10;
 
   const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const next = e.target.value;
@@ -212,11 +236,6 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
     }
   };
 
-  const handleDismissKeyboard = () => {
-    playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
-    textareaRef.current?.blur();
-  };
-
   const handleSubmit = () => {
     const trimmed = draft.trim();
     if (!trimmed) return;
@@ -225,80 +244,11 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
   };
 
   const canSubmit = draft.trim().length > 0;
-  const trimmedCount = draft.trim().length;
-  const downProgress = !isKeyboardActive ? Math.max(0, Math.min(1, liveModePullY / 64)) : 0;
 
   return (
-    <motion.div
-      key="write-stage"
-      initial={{ opacity: 0, y: 26 }}
-      animate={{
-        opacity: 1 - downProgress * 0.16,
-        y: !isKeyboardActive ? liveModePullY * 0.42 : 0,
-      }}
-      exit={{ opacity: 0, y: 24 }}
-      transition={
-        isDraggingMode
-          ? { type: 'tween', duration: 0.04, ease: 'linear' }
-          : { type: 'spring', stiffness: 280, damping: 28, mass: 0.85 }
-      }
-      className="flex-1 flex flex-col justify-between min-h-0 px-6 pt-1.5 pb-3 relative overflow-hidden"
-    >
-      {/* Top Editorial U03 Dry-Brush Mode Rail + Quiet Char Count / Keyboard Dismiss */}
-      <div className="pb-1.5 shrink-0">
-        <EditorialModeRail
-          mode="write"
-          inkColor={skin.ink}
-          mutedColor={skin.muted}
-          isDark={skin.isDark}
-          swipeProgress={downProgress}
-          onSelect={(next) => {
-            if (next === 'voice') {
-              textareaRef.current?.blur();
-              onSwitchToVoice();
-            }
-          }}
-          rightSlot={
-            <>
-              {trimmedCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
-                    onDraftChange('');
-                    textareaRef.current?.focus();
-                  }}
-                  className="text-[11px] opacity-60 hover:opacity-100 cursor-pointer transition-opacity"
-                  style={{ color: skin.muted }}
-                >
-                  清空
-                </button>
-              )}
-              <span
-                className="text-[11px] tabular-nums transition-opacity"
-                style={{ color: skin.muted, opacity: trimmedCount > 0 ? 0.78 : 0 }}
-              >
-                {trimmedCount} 字
-              </span>
-              {isKeyboardActive && (
-                <button
-                  type="button"
-                  onClick={handleDismissKeyboard}
-                  aria-label="收起键盘"
-                  className="inline-flex items-center gap-0.5 text-[11px] px-2 py-0.5 rounded-full border cursor-pointer opacity-80 hover:opacity-100"
-                  style={{ borderColor: skin.surfaceBorder, color: skin.muted }}
-                >
-                  <ChevronDown className="w-3 h-3" />
-                  收起
-                </button>
-              )}
-            </>
-          }
-        />
-      </div>
-
-      {/* Main Writing Canvas + Keyboard-Aware Springing Stationery */}
-      <div ref={stageRef} className="flex-1 flex flex-col min-h-0 relative pt-2">
+    <div className="flex-1 flex flex-col justify-between min-h-0 pt-2 pb-1 relative overflow-hidden">
+      {/* Main Writing Canvas + Low-Gravity Thumb-Zone Stationery */}
+      <div ref={stageRef} className="flex-1 flex flex-col min-h-0 relative">
         {/* Exact typography height mirror */}
         <div
           ref={mirrorRef}
@@ -317,6 +267,7 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
         >
           <textarea
             ref={textareaRef}
+            tabIndex={active ? 0 : -1}
             value={draft}
             onFocus={() => setInputFocused(true)}
             onBlur={() => setInputFocused(false)}
@@ -336,29 +287,30 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
           />
         </div>
 
-        {/* Hand-Drawn Stationery: Springs smoothly UP above keyboard when open, returns to Hero center on dismiss! */}
+        {/* Hand-Drawn Stationery: Anchored in lower thumb-zone when idle, springs above keyboard when typing! */}
         <motion.div
           animate={{
             height: artBoxH,
             opacity: artOpacity,
             marginBottom: heroBottomLift,
           }}
-          transition={{ type: 'spring', stiffness: 255, damping: 25, mass: 0.85 }}
+          transition={{ type: 'spring', stiffness: 280, damping: 27, mass: 0.82 }}
           className="w-full shrink-0 flex items-center justify-center overflow-hidden"
         >
           <motion.button
             type="button"
             data-write-art="true"
-            tabIndex={retreatMode === 'seal' ? -1 : 0}
+            tabIndex={active && retreatMode !== 'seal' ? 0 : -1}
             aria-label={isKeyboardActive ? `${skin.name} · 轻点收起键盘` : `${skin.name} · 轻点开始书写`}
             onClick={handleTapArt}
             animate={{ scale: artScale }}
             whileTap={{ scale: artScale * 0.94 }}
-            transition={{ type: 'spring', stiffness: 270, damping: 24, mass: 0.85 }}
-            className="w-[210px] h-[210px] flex items-center justify-center cursor-pointer focus:outline-none"
+            transition={{ type: 'spring', stiffness: 290, damping: 25, mass: 0.8 }}
+            className="w-[210px] h-[210px] flex items-center justify-center cursor-pointer focus:outline-none will-change-transform"
           >
             <WriteArtCanvas
               skinId={settings.writeSkinId}
+              paused={!active || retreatMode === 'seal'}
               energyRef={energyRef}
               keyPulseRef={keyPulseRef}
               charProgressRef={charProgressRef}
@@ -369,24 +321,21 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
         </motion.div>
       </div>
 
-      {/* Bottom Purified Whisper Row (NO redundant bottom-left switch button!) */}
+      {/* Bottom Purified Action Row */}
       <div className="shrink-0 pt-2 flex items-center justify-between gap-3 relative z-20">
-        <span
-          className="inline-flex items-center gap-1 text-[11.5px] select-none transition-opacity"
-          style={{
-            color: skin.muted,
-            opacity: downProgress > 0.5 ? 0.96 : 0.62,
-          }}
-        >
-          <ArrowDown className="w-3 h-3" />
-          <span>
-            {isKeyboardActive
-              ? '下滑收键盘'
-              : downProgress > 0.55
-                ? '松手回口述'
-                : '下滑回口述'}
+        {!isKeyboardActive ? (
+          <span
+            className="inline-flex items-center gap-1 text-[11.5px] select-none opacity-60"
+            style={{ color: skin.muted }}
+          >
+            <ArrowUpDown className="w-3 h-3" />
+            <span>上下滑回口述</span>
           </span>
-        </span>
+        ) : (
+          <span className="text-[11px] select-none opacity-45" style={{ color: skin.muted }}>
+            轻点笔尖或右上收起键盘
+          </span>
+        )}
 
         {/* Living Miniature Seal Badge when text fills viewport */}
         <div className="flex-1 flex items-center justify-center min-h-[40px]">
@@ -409,6 +358,7 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
               >
                 <WriteArtCanvas
                   skinId={settings.writeSkinId}
+                  paused={!active}
                   energyRef={energyRef}
                   keyPulseRef={keyPulseRef}
                   charProgressRef={charProgressRef}
@@ -435,6 +385,6 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
           <ArrowRight className="w-3.5 h-3.5" />
         </motion.button>
       </div>
-    </motion.div>
+    </div>
   );
 };

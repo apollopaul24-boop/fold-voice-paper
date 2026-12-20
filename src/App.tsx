@@ -203,7 +203,6 @@ export function App() {
             onChangeInputMode={setInputMode}
             settings={settings}
             keyboardOpen={viewport.keyboardOpen}
-            latestNote={notes[0]}
             pendingFlushRef={pendingFlushRef}
             onPrepareProposals={handlePrepareProposals}
             onCommitNotes={handleCommitNotes}

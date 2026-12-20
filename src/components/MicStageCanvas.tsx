@@ -5,6 +5,7 @@ import type { MicSkinId } from '../types/fold';
 interface MicStageCanvasProps {
   skinId: MicSkinId;
   recording: boolean;
+  paused?: boolean;
   liveLevel: number;
   onPressStart: () => void;
   onTapToggle: () => void;
@@ -14,6 +15,7 @@ interface MicStageCanvasProps {
 export const MicStageCanvas: React.FC<MicStageCanvasProps> = ({
   skinId,
   recording,
+  paused = false,
   liveLevel,
   onPressStart,
   onTapToggle,
@@ -71,20 +73,36 @@ export const MicStageCanvas: React.FC<MicStageCanvasProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    let raf = 0;
-    const startTs = performance.now();
-
     const resize = () => {
       const rect = canvas.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const w = Math.max(260, Math.round(rect.width * dpr));
-      const h = Math.max(260, Math.round(rect.height * dpr));
+      const w = Math.max(240, Math.round(rect.width * dpr));
+      const h = Math.max(240, Math.round(rect.height * dpr));
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
       }
     };
     resize();
+
+    // Paint one crisp static frame even when paused so instant reveal has zero blank flash!
+    if (paused) {
+      drawMicSkin(ctx, canvas.width, canvas.height, {
+        skinId: stateRef.current.skinId,
+        time: 0,
+        recording: false,
+        level: 0,
+        pressAmount: 0,
+        rebound: 0,
+        ripples: [],
+        writingProgress: 0,
+      });
+      return;
+    }
+
+    let raf = 0;
+    const startTs = performance.now();
     window.addEventListener('resize', resize);
 
     const frame = (now: number) => {
@@ -135,7 +153,7 @@ export const MicStageCanvas: React.FC<MicStageCanvasProps> = ({
       cancelAnimationFrame(raf);
       window.removeEventListener('resize', resize);
     };
-  }, []);
+  }, [paused]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     const st = stateRef.current;
@@ -220,7 +238,7 @@ export const MicStageCanvas: React.FC<MicStageCanvasProps> = ({
         }
       }}
       aria-label={recording ? '结束录音并折笺' : '开始语音捕念'}
-      className="relative flex items-center justify-center w-[286px] h-[286px] sm:w-[318px] sm:h-[318px] rounded-full cursor-pointer select-none touch-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D97757]/60"
+      className="relative flex items-center justify-center w-[min(268px,33dvh)] h-[min(268px,33dvh)] sm:w-[288px] sm:h-[288px] rounded-full cursor-pointer select-none touch-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D97757]/60"
     >
       <canvas ref={canvasRef} className="w-full h-full block pointer-events-none" />
     </button>
