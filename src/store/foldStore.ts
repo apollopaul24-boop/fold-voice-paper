@@ -1,4 +1,4 @@
-import type { FoldNote, FoldSettings } from '../types/fold';
+import type { FoldNote, FoldSettings, NoteCategory } from '../types/fold';
 
 const NOTES_KEY = 'fold_notes_v1';
 const SETTINGS_KEY = 'fold_settings_v1';
@@ -26,14 +26,30 @@ const DAY = 24 * HOUR;
 
 export const STARTER_NOTES: FoldNote[] = [
   {
+    id: 'sample_memo_1',
+    createdAt: now - 12 * 60 * 1000,
+    category: 'memo',
+    content: '楼下拐角新开的烘焙店今天出炉了肉桂卷，路过时暖黄油的香气一路飘到斑马线。',
+    todos: [],
+    audioDurationSec: 11,
+    polishedBy: 'local',
+    skinUsed: 'M11',
+    isSample: true,
+  },
+  {
     id: 'sample_todo_1',
-    createdAt: now - 14 * 60 * 1000,
+    createdAt: now - 48 * 60 * 1000,
     category: 'todo',
-    dueLabel: '周五下午',
-    content: '给房东转本月水电费，去取干洗店大衣',
+    dueLabel: '明天 10:00',
+    dueAt: (() => {
+      const d = new Date(now + DAY);
+      d.setHours(10, 0, 0, 0);
+      return d.getTime();
+    })(),
+    content: '给房东转本月水电费，顺便去取干洗店大衣',
     todos: [
       { id: 'st_1', text: '给房东转本月水电费', done: true },
-      { id: 'st_2', text: '周五下午去取干洗店大衣', done: false },
+      { id: 'st_2', text: '去取干洗店大衣', done: false },
     ],
     audioDurationSec: 14,
     polishedBy: 'local',
@@ -64,18 +80,6 @@ export const STARTER_NOTES: FoldNote[] = [
     isSample: true,
   },
   {
-    id: 'sample_todo_2',
-    createdAt: now - 2 * DAY,
-    category: 'todo',
-    dueLabel: '周末',
-    content: '早起去楼下烘焙店买两个刚出炉的肉桂卷',
-    todos: [{ id: 'st_3', text: '早起去楼下烘焙店买两个刚出炉的肉桂卷', done: false }],
-    audioDurationSec: 9,
-    polishedBy: 'local',
-    skinUsed: 'M16',
-    isSample: true,
-  },
-  {
     id: 'sample_old_memory',
     createdAt: now - 32 * DAY,
     category: 'idea',
@@ -90,8 +94,10 @@ export const STARTER_NOTES: FoldNote[] = [
 ];
 
 function normalizeNote(raw: FoldNote): FoldNote {
-  // Smoothly fold legacy 'clip' / 'murmur' entries into pure 'idea'
-  const category = raw.category === 'todo' ? 'todo' : 'idea';
+  const category: NoteCategory =
+    raw.category === 'todo' || raw.category === 'memo' || raw.category === 'idea'
+      ? raw.category
+      : 'idea';
   return {
     ...raw,
     category,

@@ -50,7 +50,8 @@ export type EmblemId = TodoEmblemId | IdeaEmblemId;
 
 export type CatchInputMode = 'voice' | 'write';
 
-export type NoteCategory = 'todo' | 'idea';
+/** 三态纸笺：随记（默认零压力） / 待办（时间契约触发） / 灵感（松烟沉淀） */
+export type NoteCategory = 'memo' | 'todo' | 'idea';
 
 export type BoxViewStyle = 'cards' | 'digest';
 
@@ -70,6 +71,10 @@ export interface FoldNote {
   category: NoteCategory;
   title?: string;
   dueLabel?: string;
+  /** 精确目标时间戳（毫秒），用于倒计时、到点页内提醒与 .ics 导出 */
+  dueAt?: number;
+  /** 已触发过页内到点提醒的时间戳，避免重复打扰 */
+  remindedAt?: number;
   content: string;
   rawTranscript?: string;
   todos: TodoItem[];
@@ -82,9 +87,12 @@ export interface FoldNote {
 }
 
 export interface DualProposals {
-  todo: FoldNote;
+  /** 正面卡：无时间词时为 'memo'（随记），识别到时间时自动升格为 'todo'（待办） */
+  primary: FoldNote;
+  /** 背面卡：始终为 'idea'（灵感） */
   idea: FoldNote;
   recommended: NoteCategory;
+  hasTimeTrigger: boolean;
 }
 
 export interface FoldSettings {

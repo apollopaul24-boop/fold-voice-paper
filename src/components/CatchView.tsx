@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, animate, motion, useMotionValue, useTransform } from 'framer-motion';
 import { ChevronDown, Lock, Sparkles } from 'lucide-react';
 import { MicStageCanvas } from './MicStageCanvas';
-import { ShuffleDeckStage } from './ShuffleDeckStage';
+import { ShuffleDeckStage, type DeckSide } from './ShuffleDeckStage';
 import { WriteStageView } from './WriteStageView';
 import { EditorialModeRail } from './EditorialModeRail';
 import { EmblemIcon } from './EmblemIcon';
@@ -27,13 +27,12 @@ import type {
   DualProposals,
   FoldNote,
   FoldSettings,
-  NoteCategory,
 } from '../types/fold';
 
 const DEMO_UTTERANCES = [
-  '明天上午十点记得给房东转水电费，别又拖到周末',
+  '等一下提醒我煮咖啡，记得把磨豆机调细一点',
+  '楼下拐角新开的烘焙店今天出炉了肉桂卷，闻起来特别香',
   '大风刮过的时候，整条街突然安静了下来',
-  '周末早起去楼下烘焙店买刚出炉的肉桂卷，顺路逛逛旧书店',
 ];
 
 interface CatchViewProps {
@@ -75,7 +74,6 @@ export const CatchView: React.FC<CatchViewProps> = ({
   const [justFoldedBanner, setJustFoldedBanner] = useState<string | null>(null);
   const [demoRunning, setDemoRunning] = useState(false);
 
-  // Preserve captured audio if passcode verification is required so the user never loses a recording!
   const pendingRetryAudioRef = useRef<{
     audioBlob: Blob;
     mimeType: string;
@@ -104,7 +102,6 @@ export const CatchView: React.FC<CatchViewProps> = ({
   const stageDragOpacity = useTransform(modeDragY, [-96, 0, 96], [0.76, 1, 0.76]);
   const stageDragScale = useTransform(modeDragY, [-96, 0, 96], [0.985, 1, 0.985]);
 
-  // Tracks last swipe direction (-1 = upward, +1 = downward) so crossfade follows finger momentum
   const lastSwipeDirRef = useRef<-1 | 1>(-1);
   const modeWheelLockRef = useRef(0);
   const modeGestureRef = useRef<{
@@ -125,10 +122,10 @@ export const CatchView: React.FC<CatchViewProps> = ({
   const inputModeRef = useRef<CatchInputMode>(inputMode);
   inputModeRef.current = inputMode;
 
-  // A13 Fan Shuffle Deck state + FULL-WINDOW vertical swipe capture!
+  // A13 Fan Shuffle Deck state ('primary' = Memo or Time-Elevated Todo; 'idea' = Idea)
   const [proposals, setProposals] = useState<DualProposals | null>(null);
   const [proposalOrigin, setProposalOrigin] = useState<CatchInputMode>('voice');
-  const [activeKind, setActiveKind] = useState<NoteCategory>('todo');
+  const [activeSide, setActiveSide] = useState<DeckSide>('primary');
   const [pendingAudioBlob, setPendingAudioBlob] = useState<Blob | null>(null);
   const [flushingToBox, setFlushingToBox] = useState(false);
   const [liveSwipeY, setLiveSwipeY] = useState(0);
@@ -156,11 +153,11 @@ export const CatchView: React.FC<CatchViewProps> = ({
   const demoIndexRef = useRef(0);
   const demoTimerRef = useRef(0);
   const proposalsRef = useRef<DualProposals | null>(null);
-  const activeKindRef = useRef<NoteCategory>('todo');
+  const activeSideRef = useRef<DeckSide>('primary');
   const pendingAudioRef = useRef<Blob | null>(null);
 
   proposalsRef.current = proposals;
-  activeKindRef.current = activeKind;
+  activeSideRef.current = activeSide;
   pendingAudioRef.current = pendingAudioBlob;
 
   if (!voiceRef.current) {
@@ -172,10 +169,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
   const writeLayerActive = inputMode === 'write' && isIdleStage;
   const voiceLayerActive = !writeLayerActive;
 
-  // Full-window 120fps GPU bidirectional swipe between Voice ("口述") & Write ("落纸"):
-  // - Swipe UP or DOWN in either mode smoothly toggles Voice <-> Write (zero directional friction!)
-  // - Hard keyboard lock: while in Write mode with keyboard up or textarea focused, swipe switching is completely disabled!
-  // - Zero React setState calls during drag -> sustains native 120Hz ProMotion smoothness.
+  // Full-window 120fps GPU bidirectional swipe between Voice ("口述") & Write ("落纸")
   useEffect(() => {
     if (!isIdleStage) {
       modeDragY.set(0);
@@ -195,7 +189,6 @@ export const CatchView: React.FC<CatchViewProps> = ({
     const isBlockedControl = (target: EventTarget | null) => {
       if (!(target instanceof HTMLElement)) return false;
       if (target.closest('[role="dialog"], header, nav')) return true;
-      // Allow vertical swipe right across the hero mic & stationery canvases!
       if (target.closest('[data-mic-hero="true"], [data-write-art="true"]')) return false;
       return Boolean(target.closest('button, a'));
     };
@@ -260,11 +253,10 @@ export const CatchView: React.FC<CatchViewProps> = ({
 
       if (g.claimedVertical) {
         const dt = Math.max(16, performance.now() - g.startedAt);
-        const velocity = g.lastRawDy / dt; // px/ms
+        const velocity = g.lastRawDy / dt;
         const dy = g.lastRawDy;
         const curr = inputModeRef.current;
 
-        // Swallow trailing synthetic click on mic/stationery after a vertical draw gesture
         const swallowClick = (ev: MouseEvent) => {
           ev.stopPropagation();
           ev.preventDefault();
@@ -341,7 +333,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
     };
   }, [isIdleStage, modeDragY, settings.soundEnabled, settings.hapticsEnabled, onChangeInputMode]);
 
-  // Full-window swipe-up (to Idea) & swipe-down (back to Todo) across the ENTIRE stage!
+  // Full-window swipe-up (to Idea) & swipe-down (back to Primary Memo/Todo) on A13 Shuffle Deck
   useEffect(() => {
     if (!hasProposals || flushingToBox) {
       setLiveSwipeY(0);
@@ -354,7 +346,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
     const damp = (dy: number) => {
       const sign = Math.sign(dy);
       const abs = Math.abs(dy);
-      const favorable = (activeKindRef.current === 'todo' && dy < 0) || (activeKindRef.current === 'idea' && dy > 0);
+      const favorable = (activeSideRef.current === 'primary' && dy < 0) || (activeSideRef.current === 'idea' && dy > 0);
       const scale = favorable ? 1.0 : 0.32;
       return sign * Math.min(115, Math.pow(abs, 0.88) * 1.12 * scale);
     };
@@ -421,9 +413,9 @@ export const CatchView: React.FC<CatchViewProps> = ({
 
       if (g.claimedVertical) {
         const dt = Math.max(16, performance.now() - g.startedAt);
-        const velocity = g.lastRawDy / dt; // px/ms
+        const velocity = g.lastRawDy / dt;
         const dy = g.lastRawDy;
-        const curr = activeKindRef.current;
+        const curr = activeSideRef.current;
 
         const swallowClick = (ev: MouseEvent) => {
           ev.stopPropagation();
@@ -432,12 +424,12 @@ export const CatchView: React.FC<CatchViewProps> = ({
         window.addEventListener('click', swallowClick, { capture: true, once: true });
         window.setTimeout(() => window.removeEventListener('click', swallowClick, { capture: true }), 80);
 
-        if (curr === 'todo' && (dy < -32 || velocity < -0.24)) {
+        if (curr === 'primary' && (dy < -32 || velocity < -0.24)) {
           playCardShuffle('up', settings.soundEnabled, settings.hapticsEnabled);
-          setActiveKind('idea');
+          setActiveSide('idea');
         } else if (curr === 'idea' && (dy > 32 || velocity > 0.24)) {
           playCardShuffle('down', settings.soundEnabled, settings.hapticsEnabled);
-          setActiveKind('todo');
+          setActiveSide('primary');
         }
       }
 
@@ -470,14 +462,14 @@ export const CatchView: React.FC<CatchViewProps> = ({
       const now = Date.now();
       if (now - wheelLockRef.current < 420) return;
       if (Math.abs(e.deltaY) < 22) return;
-      if (activeKindRef.current === 'todo' && e.deltaY > 22) {
+      if (activeSideRef.current === 'primary' && e.deltaY > 22) {
         wheelLockRef.current = now;
         playCardShuffle('up', settings.soundEnabled, settings.hapticsEnabled);
-        setActiveKind('idea');
-      } else if (activeKindRef.current === 'idea' && e.deltaY < -22) {
+        setActiveSide('idea');
+      } else if (activeSideRef.current === 'idea' && e.deltaY < -22) {
         wheelLockRef.current = now;
         playCardShuffle('down', settings.soundEnabled, settings.hapticsEnabled);
-        setActiveKind('todo');
+        setActiveSide('primary');
       }
     };
 
@@ -502,12 +494,12 @@ export const CatchView: React.FC<CatchViewProps> = ({
     };
   }, [hasProposals, flushingToBox, settings.soundEnabled, settings.hapticsEnabled]);
 
-  // Switching directly to Box tab gently preserves the currently foregrounded A13 card
+  // Switching directly to Box tab gently preserves the foregrounded A13 card
   useEffect(() => {
     pendingFlushRef.current = () => {
       if (proposalsRef.current) {
         const chosen =
-          activeKindRef.current === 'todo' ? proposalsRef.current.todo : proposalsRef.current.idea;
+          activeSideRef.current === 'idea' ? proposalsRef.current.idea : proposalsRef.current.primary;
         const blob = pendingAudioRef.current;
         setProposals(null);
         setPendingAudioBlob(null);
@@ -547,7 +539,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
   const commitActiveCardToBox = () => {
     if (!proposalsRef.current || flushingToBox) return;
     const chosen =
-      activeKindRef.current === 'todo' ? proposalsRef.current.todo : proposalsRef.current.idea;
+      activeSideRef.current === 'idea' ? proposalsRef.current.idea : proposalsRef.current.primary;
     const blob = pendingAudioRef.current;
 
     setFlushingToBox(true);
@@ -556,7 +548,13 @@ export const CatchView: React.FC<CatchViewProps> = ({
     window.setTimeout(async () => {
       playBoxCatch(settings.soundEnabled, settings.hapticsEnabled);
       await onCommitNotes([chosen], blob);
-      showFoldedToast(chosen.category === 'todo' ? '已将待办签收进纸盒' : '已将灵感签收进纸盒');
+      const toastMsg =
+        chosen.category === 'todo'
+          ? '已将待办签收进纸盒'
+          : chosen.category === 'idea'
+            ? '已将灵感签收进纸盒'
+            : '已将随记收进纸盒';
+      showFoldedToast(toastMsg);
     }, 240);
 
     window.setTimeout(() => {
@@ -622,7 +620,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
     setPendingAudioBlob(audioBlob);
     setProposalOrigin(origin);
     setProposals(dual);
-    setActiveKind(dual.recommended || 'todo');
+    setActiveSide(dual.recommended === 'idea' ? 'idea' : 'primary');
     playSlipPop(2, settings.soundEnabled, settings.hapticsEnabled);
   };
 
@@ -678,7 +676,6 @@ export const CatchView: React.FC<CatchViewProps> = ({
     openProposalsDeck(dual, audioBlob, 'voice');
   };
 
-  // Auto-retry preserved recording right after the user verifies their passcode in Studio!
   useEffect(() => {
     if (retryTranscribeKey <= 0 || !pendingRetryAudioRef.current) return;
     const saved = pendingRetryAudioRef.current;
@@ -712,16 +709,10 @@ export const CatchView: React.FC<CatchViewProps> = ({
     playCancelSweep(settings.soundEnabled, settings.hapticsEnabled);
   };
 
-  // Fullscreen Write Stage submission -> opens A13 Shuffle Deck directly!
   const handleSubmitWrite = async (rawText: string) => {
     const dual = await onPrepareProposals(rawText, null, 0);
     setWriteDraft('');
-    setFlushingToBox(false);
-    setPendingAudioBlob(null);
-    setProposalOrigin('write');
-    setProposals(dual);
-    setActiveKind('todo');
-    playSlipPop(2, settings.soundEnabled, settings.hapticsEnabled);
+    openProposalsDeck(dual, null, 'write');
   };
 
   const runDemoSpeech = async () => {
@@ -747,31 +738,50 @@ export const CatchView: React.FC<CatchViewProps> = ({
           setRecording(false);
           setLiveLevel(0);
           const dual = await onPrepareProposals(sample, null, 9);
-          setLiveText('');
-          setFlushingToBox(false);
-          setPendingAudioBlob(null);
-          setProposalOrigin('voice');
-          setProposals(dual);
-          setActiveKind('todo');
-          playSlipPop(2, settings.soundEnabled, settings.hapticsEnabled);
+          openProposalsDeck(dual, null, 'voice');
         }, 520);
       }
     }, 105);
   };
 
-  const handleUpdateTodo = (patch: { content?: string; dueLabel?: string }) => {
+  const handleUpdatePrimary = (patch: {
+    content?: string;
+    dueLabel?: string;
+    dueAt?: number;
+    clearDue?: boolean;
+  }) => {
     setProposals((prev) => {
       if (!prev) return prev;
-      const nextContent = patch.content ?? prev.todo.content;
-      const nextTodos =
-        patch.content !== undefined ? extractTodosFromClause(nextContent) : prev.todo.todos;
+      const nextContent = patch.content ?? prev.primary.content;
+      const clearing = Boolean(patch.clearDue);
+      const nextDueLabel = clearing
+        ? undefined
+        : 'dueLabel' in patch
+          ? patch.dueLabel
+          : prev.primary.dueLabel;
+      const nextDueAt = clearing
+        ? undefined
+        : 'dueAt' in patch
+          ? patch.dueAt
+          : prev.primary.dueAt;
+
+      // 核心三态联动：有时间即自动升格为待办，清除时间即降回温和随记！
+      const elevatedToTodo = Boolean(nextDueLabel);
+      const nextCategory = elevatedToTodo ? 'todo' : 'memo';
+      const nextTodos = elevatedToTodo
+        ? extractTodosFromClause(nextContent)
+        : [];
+
       return {
         ...prev,
-        todo: {
-          ...prev.todo,
+        hasTimeTrigger: elevatedToTodo,
+        primary: {
+          ...prev.primary,
+          category: nextCategory,
           content: nextContent,
-          dueLabel: 'dueLabel' in patch ? patch.dueLabel : prev.todo.dueLabel,
-          todos: nextTodos.length > 0 ? nextTodos : prev.todo.todos,
+          dueLabel: nextDueLabel,
+          dueAt: nextDueAt,
+          todos: nextTodos,
         },
       };
     });
@@ -793,6 +803,8 @@ export const CatchView: React.FC<CatchViewProps> = ({
 
   const formatTimer = (sec: number) =>
     `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+
+  const primaryTypeLabel = proposals?.primary.category === 'todo' ? '待办' : '随记';
 
   const writeRightSlot =
     inputMode === 'write' ? (
@@ -866,9 +878,9 @@ export const CatchView: React.FC<CatchViewProps> = ({
                 ? 'LISTENING · 正在收声'
                 : transcribing
                   ? 'FOLDING VOICE · 正在折声落纸'
-                  : activeKind === 'todo'
+                  : activeSide === 'primary'
                     ? 'CARD DECK · 上滑切换灵感'
-                    : 'CARD DECK · 下滑退回待办'}
+                    : `CARD DECK · 下滑退回${primaryTypeLabel}`}
             </span>
             {recording && (
               <span
@@ -886,7 +898,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
         )}
       </div>
 
-      {/* Dual Pre-Warmed Persistent Stage Layers (120fps GPU Paper Crossfade, ZERO Canvas teardown!) */}
+      {/* Dual Pre-Warmed Persistent Stage Layers */}
       <motion.div
         className="relative flex-1 min-h-0 will-change-transform"
         style={{
@@ -935,7 +947,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
                     </span>
                   </p>
                   <div className="flex flex-wrap gap-2 mt-3 min-h-[24px]">
-                    {liveHints.hasTodo && (
+                    {liveHints.hasTime && (
                       <span
                         className="inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full border"
                         style={{
@@ -945,7 +957,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
                         }}
                       >
                         <EmblemIcon id={settings.todoEmblemId} size={13} darkSurface={skin.isDark} />
-                        含行动 / 时间线索
+                        识别到时间 · 将存为待办
                       </span>
                     )}
                     {liveHints.hasIdea && (
@@ -982,7 +994,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
                 </motion.div>
               ) : hasProposals ? (
                 <motion.div
-                  key={`hdr-deck-${activeKind}`}
+                  key={`hdr-deck-${activeSide}-${primaryTypeLabel}`}
                   initial={{ opacity: 0, y: 4 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
@@ -992,7 +1004,11 @@ export const CatchView: React.FC<CatchViewProps> = ({
                     className="font-editorial text-[24px] sm:text-[26px] leading-[1.32] font-medium tracking-[-0.015em]"
                     style={{ color: skin.ink }}
                   >
-                    {activeKind === 'todo' ? '存为一张待办' : '留作一句灵感'}
+                    {activeSide === 'idea'
+                      ? '留作一句灵感'
+                      : proposals?.primary.category === 'todo'
+                        ? '存为一张待办'
+                        : '存为一条随记'}
                   </h1>
                 </motion.div>
               ) : (
@@ -1035,7 +1051,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
             )}
           </div>
 
-          {/* Center-Lower Stage: Ergonomic Low-Gravity Thumb-Zone Mic (M11–M20) OR Centered A13 Fan Deck */}
+          {/* Center-Lower Stage */}
           <div
             className={`flex-1 flex flex-col items-center relative min-h-0 ${
               hasProposals ? 'justify-center my-1' : 'justify-end pb-[clamp(22px,6.2dvh,64px)]'
@@ -1053,7 +1069,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
                 >
                   <ShuffleDeckStage
                     proposals={proposals}
-                    activeKind={activeKind}
+                    activeSide={activeSide}
                     skin={skin}
                     todoEmblemId={settings.todoEmblemId}
                     ideaEmblemId={settings.ideaEmblemId}
@@ -1066,8 +1082,8 @@ export const CatchView: React.FC<CatchViewProps> = ({
                     onEditingChange={(ed) => {
                       deckEditingRef.current = ed;
                     }}
-                    onChangeKind={setActiveKind}
-                    onUpdateTodo={handleUpdateTodo}
+                    onChangeSide={setActiveSide}
+                    onUpdatePrimary={handleUpdatePrimary}
                     onUpdateIdea={handleUpdateIdea}
                   />
                 </motion.div>
@@ -1104,7 +1120,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
             </AnimatePresence>
           </div>
 
-          {/* Bottom Whisper-Quiet Row (freed from static peek-card so thumb owns the lower stage!) */}
+          {/* Bottom Whisper-Quiet Row */}
           <div className="shrink-0 relative z-20 pt-1">
             {hasProposals ? (
               <motion.div
@@ -1186,7 +1202,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
           </div>
         </motion.div>
 
-        {/* LAYER 2: Write Stage (Pre-warmed, zero teardown, RAF auto-paused when hidden) */}
+        {/* LAYER 2: Write Stage (Pre-warmed, zero teardown) */}
         <motion.div
           aria-hidden={!writeLayerActive}
           initial={false}
@@ -1216,7 +1232,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
         </motion.div>
       </motion.div>
 
-      {/* Ephemeral Just-Folded Toast (floats for 2.6s without pushing mic upward!) */}
+      {/* Ephemeral Just-Folded Toast */}
       <AnimatePresence>
         {justFoldedBanner && (
           <motion.button

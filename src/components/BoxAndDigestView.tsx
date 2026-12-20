@@ -1,23 +1,36 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion } from 'framer-motion';
-import { Clock, Download, Pause, Play, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { CalendarPlus, ChevronDown, Clock, Download, Pause, Play, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { DryBrushStrike } from './DryBrushStrike';
-import { EmblemIcon } from './EmblemIcon';
+import { EmblemIcon, MemoMarkIcon } from './EmblemIcon';
 import { getAudioBlob } from '../store/audioVault';
 import { formatDuration, formatRelativeTime } from '../store/foldStore';
 import { playPencilStrike, playSkinTick } from '../engine/soundFoley';
+import { resolvePresetDue, type QuickDuePreset } from '../engine/thoughtOrganizer';
+import { downloadNoteIcs, formatDueBadge } from '../utils/icsExport';
 import type { BoxViewStyle, FoldNote, FoldSettings, NoteCategory } from '../types/fold';
 
 const CATEGORY_META: Record<NoteCategory, { label: string; dot: string }> = {
+  memo: { label: '随记', dot: '#4A453E' },
   todo: { label: '待办', dot: '#D97757' },
   idea: { label: '灵感', dot: '#5E8264' },
 };
+
+const QUICK_TIME_OPTIONS: Array<{ id: QuickDuePreset; label: string }> = [
+  { id: '5min', label: '5分钟后' },
+  { id: '30min', label: '半小时' },
+  { id: 'today', label: '今天' },
+  { id: 'tomorrow', label: '明天' },
+  { id: 'none', label: '无时间' },
+];
 
 interface BoxAndDigestViewProps {
   notes: FoldNote[];
   settings: FoldSettings;
   onChangeViewStyle: (style: BoxViewStyle) => void;
   onToggleTodo: (noteId: string, todoId: string) => void;
+  onChangeCategory: (noteId: string, target: NoteCategory) => void;
+  onUpdateNoteDue: (noteId: string, dueLabel?: string, dueAt?: number) => void;
   onDeleteNote: (noteId: string) => void;
 }
 
@@ -30,7 +43,6 @@ const DigestSpotArt: React.FC = () => {
     if (!ctx) return;
     ctx.clearRect(0, 0, c.width, c.height);
 
-    // Flat Matisse sun + sage pebble + borderless folded paper note
     ctx.fillStyle = '#E2A282';
     ctx.beginPath();
     ctx.ellipse(122, 74, 46, 42, 0.14, 0, Math.PI * 2);
@@ -89,15 +101,29 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
   settings,
   onChangeViewStyle,
   onToggleTodo,
+  onChangeCategory,
+  onUpdateNoteDue,
   onDeleteNote,
 }) => {
   const [filter, setFilter] = useState<'all' | NoteCategory>('all');
   const [query, setQuery] = useState('');
   const [showSearch, setShowSearch] = useState(false);
   const [playingNoteId, setPlayingNoteId] = useState<string | null>(null);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [memoryIndex, setMemoryIndex] = useState(0);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
+
+  // Refresh short countdown pills smoothly every 20s and whenever notes update
+  useEffect(() => {
+    setNowTick(Date.now());
+  }, [notes]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 20_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -111,7 +137,7 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
       if (filter !== 'all' && n.category !== filter) return false;
       if (query.trim()) {
         const q = query.trim().toLowerCase();
-        const hay = `${n.title ?? ''} ${n.content} ${n.todos.map((t) => t.text).join(' ')}`.toLowerCase();
+        const hay = `${n.title ?? ''} ${n.content} ${n.dueLabel ?? ''} ${n.todos.map((t) => t.text).join(' ')}`.toLowerCase();
         return hay.includes(q);
       }
       return true;
@@ -119,10 +145,16 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
   }, [notes, filter, query]);
 
   const counts = useMemo(() => {
-    const todoOpen = notes.reduce((acc, n) => acc + n.todos.filter((t) => !t.done).length, 0);
-    const todoDone = notes.reduce((acc, n) => acc + n.todos.filter((t) => t.done).length, 0);
+    const memoCount = notes.filter((n) => n.category === 'memo').length;
+    const ideaCount = notes.filter((n) => n.category === 'idea').length;
+    const todoOpen = notes
+      .filter((n) => n.category === 'todo')
+      .reduce((acc, n) => acc + n.todos.filter((t) => !t.done).length, 0);
+    const todoDone = notes
+      .filter((n) => n.category === 'todo')
+      .reduce((acc, n) => acc + n.todos.filter((t) => t.done).length, 0);
     const totalAudioSec = notes.reduce((acc, n) => acc + (n.audioDurationSec ?? 0), 0);
-    return { total: notes.length, todoOpen, todoDone, totalAudioSec };
+    return { total: notes.length, memoCount, ideaCount, todoOpen, todoDone, totalAudioSec };
   }, [notes]);
 
   const handlePlayVoice = async (note: FoldNote) => {
@@ -148,7 +180,6 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
       }
     }
 
-    // Starter sample card gentle playback visual feedback
     setPlayingNoteId(note.id);
     window.setTimeout(() => {
       setPlayingNoteId((curr) => (curr === note.id ? null : curr));
@@ -182,7 +213,6 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
     ctx.fillStyle = '#F1EDE4';
     ctx.fillRect(0, 0, 1080, 1440);
 
-    // Crisp editorial newspaper sheet
     ctx.fillStyle = '#FFFDF8';
     ctx.fillRect(72, 84, 936, 1272);
     ctx.strokeStyle = '#DFD8C8';
@@ -206,7 +236,6 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
     ctx.lineTo(948, 206);
     ctx.stroke();
 
-    // Headline wrapped cleanly
     ctx.fillStyle = '#141413';
     ctx.font = '500 46px "Noto Serif SC", Georgia, serif';
     const quote = `“${leadIdea.slice(0, 44)}”`;
@@ -216,16 +245,16 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
     }
     lines.forEach((ln, idx) => ctx.fillText(ln, 132, 300 + idx * 68));
 
-    // Recent highlights
     let y = 350 + lines.length * 68;
     notes.slice(0, 5).forEach((n) => {
-      ctx.fillStyle = CATEGORY_META[n.category].dot;
+      const meta = CATEGORY_META[n.category];
+      ctx.fillStyle = meta.dot;
       ctx.beginPath();
       ctx.arc(146, y - 10, 8, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#3A3733';
       ctx.font = '400 28px "Noto Sans SC", sans-serif';
-      const txt = `${CATEGORY_META[n.category].label}｜${(n.title || n.content).slice(0, 26)}`;
+      const txt = `${meta.label}｜${(n.title || n.content).slice(0, 26)}`;
       ctx.fillText(txt, 174, y);
       y += 66;
     });
@@ -299,21 +328,24 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
       {/* ==================== STYLE A: INDEX CARD BOX (F3) ==================== */}
       {settings.boxViewStyle === 'cards' ? (
         <div className="flex-1 flex flex-col min-h-0">
-          {/* Category Filter Underline Tabs (Pure Todo + Idea) */}
+          {/* 4-Way Filter Underline Tabs: 全部 · 随记 · 待办 · 灵感 */}
           <div className="px-5 pt-2.5 pb-2 flex items-center gap-5 text-[12.5px] border-b border-[#E9E3D6] overflow-x-auto">
-            {(['all', 'todo', 'idea'] as const).map((cat) => {
+            {(['all', 'memo', 'todo', 'idea'] as const).map((cat) => {
               const active = filter === cat;
-              const ideaCount = notes.filter((n) => n.category === 'idea').length;
               const label =
                 cat === 'all'
                   ? `全部 ${counts.total}`
-                  : cat === 'todo'
-                    ? counts.todoOpen > 0
-                      ? `待办 ${counts.todoOpen}`
-                      : '待办'
-                    : ideaCount > 0
-                      ? `灵感 ${ideaCount}`
-                      : '灵感';
+                  : cat === 'memo'
+                    ? counts.memoCount > 0
+                      ? `随记 ${counts.memoCount}`
+                      : '随记'
+                    : cat === 'todo'
+                      ? counts.todoOpen > 0
+                        ? `待办 ${counts.todoOpen}`
+                        : '待办'
+                      : counts.ideaCount > 0
+                        ? `灵感 ${counts.ideaCount}`
+                        : '灵感';
               return (
                 <button
                   key={cat}
@@ -328,7 +360,13 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                 >
                   {label}
                   {active && (
-                    <span className="absolute left-0 right-0 -bottom-[9px] h-[2px] bg-[#D97757] rounded-full" />
+                    <span
+                      className="absolute left-0 right-0 -bottom-[9px] h-[2px] rounded-full"
+                      style={{
+                        backgroundColor:
+                          cat === 'idea' ? '#5E8264' : cat === 'memo' ? '#3E3A34' : '#D97757',
+                      }}
+                    />
                   )}
                 </button>
               );
@@ -341,7 +379,7 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜一句话、关键词或待办…"
+                placeholder="搜一句话、关键词、时间或待办…"
                 className="w-full px-3.5 py-2 rounded-xl bg-[#FAF9F5] border border-[#DFD8C8] text-[13px] focus:outline-none focus:border-[#D97757]"
               />
             </div>
@@ -357,39 +395,72 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
               filteredNotes.map((note) => {
                 const cat = CATEGORY_META[note.category];
                 const isPlaying = playingNoteId === note.id;
+                const isEditingType = editingNoteId === note.id;
+                const allTodosDone =
+                  note.category === 'todo' &&
+                  note.todos.length > 0 &&
+                  note.todos.every((t) => t.done);
+                const dueBadge =
+                  note.category === 'todo'
+                    ? formatDueBadge(note.dueAt, note.dueLabel, nowTick, allTodosDone)
+                    : null;
+
                 return (
                   <motion.article
                     key={note.id}
                     layout
                     initial={{ opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
-                    className={`relative overflow-hidden border rounded-[20px] p-4 space-y-2.5 shadow-[0_6px_18px_-14px_rgba(20,20,19,0.16)] ${
+                    className={`relative overflow-hidden border rounded-[20px] px-4 pt-4 ${
                       note.category === 'idea'
-                        ? 'bg-[#F3F6F0] border-[#DCE4D8]'
-                        : 'bg-[#FFFDF8] border-[#E5DFD1]'
-                    }`}
+                        ? 'bg-[#F3F6F0] border-[#DCE4D8] pb-3'
+                        : 'bg-[#FFFDF8] border-[#E5DFD1] pb-4'
+                    } shadow-[0_6px_18px_-14px_rgba(20,20,19,0.16)]`}
                   >
-                    {note.category === 'idea' && (
-                      <span
-                        aria-hidden="true"
-                        className="font-editorial pointer-events-none select-none absolute right-4 bottom-[-14px] text-[74px] leading-none text-[#5E8264]/12"
-                      >
-                        “
-                      </span>
-                    )}
+                    {/* Top Row: Clickable Identity Chip (tap to switch Memo/Idea/Todo in place!) + Right Controls */}
                     <div className="flex items-center justify-between gap-2 text-[11px] text-[#8E877B]">
-                      <div className="flex items-center gap-1.5">
-                        <EmblemIcon
-                          id={note.category === 'todo' ? settings.todoEmblemId : settings.ideaEmblemId}
-                          size={16}
-                        />
-                        <span>
-                          {cat.label}纸笺 · {formatRelativeTime(note.createdAt)}
-                        </span>
-                        {note.category === 'todo' && note.dueLabel && (
-                          <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-[#D97757]/12 text-[#A64628] text-[10px] font-medium">
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        <button
+                          type="button"
+                          data-testid={`switch-cat-${note.id}`}
+                          onClick={() => {
+                            playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
+                            setEditingNoteId((curr) => (curr === note.id ? null : note.id));
+                          }}
+                          title="轻点切换纸笺形态（随记 / 灵感 / 待办）"
+                          className={`inline-flex items-center gap-1.5 py-0.5 pr-1.5 rounded-full cursor-pointer transition-colors ${
+                            isEditingType
+                              ? 'text-[#141413] font-medium'
+                              : 'hover:text-[#3A3733]'
+                          }`}
+                        >
+                          {note.category === 'todo' ? (
+                            <EmblemIcon id={settings.todoEmblemId} size={16} />
+                          ) : note.category === 'idea' ? (
+                            <EmblemIcon id={settings.ideaEmblemId} size={16} />
+                          ) : (
+                            <MemoMarkIcon size={15} />
+                          )}
+                          <span>
+                            {cat.label}纸笺 · {formatRelativeTime(note.createdAt)}
+                          </span>
+                          <ChevronDown
+                            className={`w-3 h-3 opacity-55 transition-transform duration-200 ${
+                              isEditingType ? 'rotate-180 opacity-90' : ''
+                            }`}
+                          />
+                        </button>
+
+                        {dueBadge && (
+                          <span
+                            className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-[10px] font-medium ${
+                              dueBadge.overdue
+                                ? 'bg-[#D97757] text-[#FAF9F5]'
+                                : 'bg-[#D97757]/12 text-[#A64628]'
+                            }`}
+                          >
                             <Clock className="w-2.5 h-2.5" />
-                            {note.dueLabel}
+                            {dueBadge.text}
                           </span>
                         )}
                         {note.polishedBy === 'ai' && (
@@ -397,7 +468,21 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1 shrink-0">
+                        {note.category === 'todo' && (note.dueAt || note.dueLabel) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
+                              downloadNoteIcs(note);
+                            }}
+                            aria-label="加入 iPhone 日历提醒"
+                            title="导出 .ics 加入 iPhone 系统日历响铃"
+                            className="p-1 text-[#9E9588] hover:text-[#C15F3C] cursor-pointer transition-colors"
+                          >
+                            <CalendarPlus className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                         {note.audioDurationSec ? (
                           <button
                             type="button"
@@ -427,58 +512,150 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                       </div>
                     </div>
 
-                    {note.title && (
-                      <h3 className="font-editorial text-[17px] font-medium text-[#141413] leading-snug">
-                        {note.title}
-                      </h3>
-                    )}
+                    {/* Inline Tri-State Switcher Bar (expands gently when user taps card identity badge) */}
+                    <AnimatePresence initial={false}>
+                      {isEditingType && (
+                        <motion.div
+                          initial={{ height: 0, opacity: 0 }}
+                          animate={{ height: 'auto', opacity: 1 }}
+                          exit={{ height: 0, opacity: 0 }}
+                          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                          className="overflow-hidden"
+                        >
+                          <div className="pt-2.5 pb-1 space-y-2 border-b border-dashed border-[#E2DACB] mb-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="inline-flex items-center p-0.5 rounded-full bg-[#EFE9DC] border border-[#E2DAC9]">
+                                {(['memo', 'idea', 'todo'] as const).map((target) => {
+                                  const active = note.category === target;
+                                  return (
+                                    <button
+                                      key={target}
+                                      type="button"
+                                      onClick={() => {
+                                        playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
+                                        onChangeCategory(note.id, target);
+                                        if (target !== 'todo') {
+                                          setEditingNoteId(null);
+                                        }
+                                      }}
+                                      className={`px-3 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                                        active
+                                          ? 'bg-[#FAF9F5] text-[#141413] shadow-[0_1px_2px_rgba(20,20,19,0.08)]'
+                                          : 'text-[#736C61] hover:text-[#141413]'
+                                      }`}
+                                    >
+                                      {CATEGORY_META[target].label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
 
-                    {/* Checkable Todos with Animated Dry-Brush Charcoal Strikethrough! */}
-                    {note.todos.length > 0 ? (
-                      <div className="space-y-2.5 pt-0.5">
-                        {note.todos.map((td) => (
-                          <button
-                            key={td.id}
-                            type="button"
-                            onClick={() => {
-                              playPencilStrike(settings.soundEnabled, settings.hapticsEnabled);
-                              onToggleTodo(note.id, td.id);
-                            }}
-                            className="w-full text-left flex items-center gap-2.5 cursor-pointer group"
-                          >
-                            <span
-                              className={`w-4 h-4 rounded-[5px] flex items-center justify-center text-[10px] shrink-0 transition-colors ${
-                                td.done
-                                  ? 'bg-[#1F1E1D] text-[#FAF9F5]'
-                                  : 'border border-[#BDB5A6] group-hover:border-[#D97757]'
-                              }`}
-                            >
-                              {td.done ? '✓' : ''}
-                            </span>
-                            <span
-                              className={`relative inline-block text-[14px] leading-snug transition-colors ${
-                                td.done ? 'text-[#9A9388]' : 'text-[#1F1E1D]'
-                              }`}
-                            >
-                              {td.text}
-                              <DryBrushStrike active={td.done} />
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="text-[13.5px] leading-[1.65] text-[#4E4942]">{note.content}</p>
-                    )}
+                              <button
+                                type="button"
+                                onClick={() => setEditingNoteId(null)}
+                                className="text-[11px] text-[#8E877B] hover:text-[#141413] cursor-pointer px-1"
+                              >
+                                完成
+                              </button>
+                            </div>
 
-                    {note.sourceUrl && (
-                      <a
-                        href={note.sourceUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-block text-[11.5px] text-[#52738A] underline underline-offset-4 truncate max-w-full"
+                            {note.category === 'todo' && (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10.5px] text-[#8E877B] mr-0.5">提醒时间：</span>
+                                {QUICK_TIME_OPTIONS.map((opt) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => {
+                                      playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
+                                      const resolved = resolvePresetDue(opt.id);
+                                      onUpdateNoteDue(note.id, resolved.dueLabel, resolved.dueAt);
+                                    }}
+                                    className="px-2 py-0.5 rounded-full text-[10.5px] bg-[#FAF8F2] border border-[#E2DAC9] text-[#5C554B] hover:border-[#D97757] hover:text-[#A64628] cursor-pointer transition-colors"
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
+                    {/* Body */}
+                    <div className="mt-2.5 space-y-2">
+                      {note.title && note.category === 'idea' && (
+                        <h3 className="font-editorial text-[17px] font-medium text-[#141413] leading-snug">
+                          {note.title}
+                        </h3>
+                      )}
+
+                      {note.category === 'todo' && note.todos.length > 0 ? (
+                        <div className="space-y-2.5 pt-0.5">
+                          {note.todos.map((td) => (
+                            <button
+                              key={td.id}
+                              type="button"
+                              onClick={() => {
+                                playPencilStrike(settings.soundEnabled, settings.hapticsEnabled);
+                                onToggleTodo(note.id, td.id);
+                              }}
+                              className="w-full text-left flex items-center gap-2.5 cursor-pointer group"
+                            >
+                              <span
+                                className={`w-4 h-4 rounded-[5px] flex items-center justify-center text-[10px] shrink-0 transition-colors ${
+                                  td.done
+                                    ? 'bg-[#1F1E1D] text-[#FAF9F5]'
+                                    : 'border border-[#BDB5A6] group-hover:border-[#D97757]'
+                                }`}
+                              >
+                                {td.done ? '✓' : ''}
+                              </span>
+                              <span
+                                className={`relative inline-block text-[14px] leading-snug transition-colors ${
+                                  td.done ? 'text-[#9A9388]' : 'text-[#1F1E1D]'
+                                }`}
+                              >
+                                {td.text}
+                                <DryBrushStrike active={td.done} />
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <p
+                          className={`text-[13.5px] leading-[1.68] ${
+                            note.category === 'memo' ? 'text-[#3A3732]' : 'text-[#4E4942]'
+                          }`}
+                        >
+                          {note.content}
+                        </p>
+                      )}
+
+                      {note.sourceUrl && (
+                        <a
+                          href={note.sourceUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-block text-[11.5px] text-[#52738A] underline underline-offset-4 truncate max-w-full"
+                        >
+                          {note.sourceUrl}
+                        </a>
+                      )}
+                    </div>
+
+                    {/* Issue #1 Fix: Dedicated non-overlapping closing quote ” row for settled Idea slips */}
+                    {note.category === 'idea' && (
+                      <div
+                        aria-hidden="true"
+                        data-testid={`idea-closing-quote-${note.id}`}
+                        className="pointer-events-none select-none flex justify-end items-end h-[22px] mt-0.5 pr-0.5"
                       >
-                        {note.sourceUrl}
-                      </a>
+                        <span className="font-editorial text-[60px] leading-[0.44] text-[#5E8264]/18 translate-y-[14px]">
+                          ”
+                        </span>
+                      </div>
                     )}
                   </motion.article>
                 );
@@ -489,7 +666,6 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
       ) : (
         /* ==================== STYLE B: DAILY EDITORIAL DIGEST (F4) ==================== */
         <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
-          {/* Private Daily Newspaper */}
           <div className="bg-[#FFFDF8] border border-[#E2DCCD] rounded-[22px] p-5 space-y-3.5 shadow-[0_12px_26px_-18px_rgba(20,20,19,0.16)]">
             <div className="flex items-baseline justify-between pb-2 border-b-[3px] border-double border-[#D9D2C2] text-[10.5px] tracking-[0.12em] text-[#878074]">
               <span>FOLD DAILY · NO. {String(counts.total).padStart(3, '0')}</span>
@@ -506,6 +682,12 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
             <div className="flex items-center justify-between gap-3 pt-1">
               <div className="space-y-2 text-[12px] text-[#57524A] leading-relaxed flex-1">
                 <div className="flex items-center gap-1.5">
+                  <MemoMarkIcon size={15} />
+                  <span>
+                    随手记下 <b>{counts.memoCount}</b> 条生活随记。
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
                   <EmblemIcon id={settings.todoEmblemId} size={15} />
                   <span>
                     已用干笔划掉 <b>{counts.todoDone}</b> 件待办，另有 <b>{counts.todoOpen}</b> 件待完成。
@@ -514,7 +696,7 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                 <div className="flex items-center gap-1.5">
                   <EmblemIcon id={settings.ideaEmblemId} size={15} />
                   <span>
-                    共沉淀 <b>{notes.filter((n) => n.category === 'idea').length}</b> 条灵感纸笺。
+                    共沉淀 <b>{counts.ideaCount}</b> 条灵感纸笺。
                   </span>
                 </div>
               </div>
@@ -522,7 +704,6 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
             </div>
           </div>
 
-          {/* 3-Metric Editorial Rhythm Strip */}
           <div className="grid grid-cols-3 gap-2.5">
             <div className="bg-[#FAF8F2] border border-[#E3DDD0] rounded-2xl py-3 text-center">
               <div className="font-editorial text-[21px] font-medium text-[#141413] tabular-nums">
@@ -544,7 +725,6 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
             </div>
           </div>
 
-          {/* Anti-Graveyard Vintage Memory Card ("盲翻旧念") */}
           {memoryNote && (
             <div className="bg-[#F9F4E8] border border-[#E2D8C2] rounded-[22px] p-4 space-y-2.5 -rotate-[0.6deg] shadow-[0_14px_28px_-18px_rgba(32,24,14,0.20)]">
               <div className="flex items-center justify-between text-[11px] text-[#8E826D]">

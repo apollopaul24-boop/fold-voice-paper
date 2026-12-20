@@ -1,7 +1,8 @@
-// Shared stateless transcription & dual-proposal core for both Vercel Functions and Vite local dev middleware.
+// Shared stateless transcription & dual-proposal core for Cloudflare Workers and Vite local dev middleware.
 // Supports Google Gemini Flash (primary native multimodal audio) and SiliconFlow FunAudioLLM/SenseVoiceSmall (secondary slot).
 
 export type CloudVoiceProvider = 'gemini' | 'sensevoice';
+export type CloudRecommendedCategory = 'memo' | 'todo' | 'idea';
 
 export interface ServerVoiceEnv {
   GEMINI_API_KEY?: string;
@@ -39,7 +40,7 @@ export interface TranscribeSuccessResult {
   dueLabel?: string;
   ideaTitle?: string;
   ideaContent: string;
-  recommended: 'todo' | 'idea';
+  recommended: CloudRecommendedCategory;
 }
 
 export interface TranscribeErrorResult {
@@ -51,20 +52,20 @@ export interface TranscribeErrorResult {
 
 export type TranscribeResult = TranscribeSuccessResult | TranscribeErrorResult;
 
-// ~3.6 MB base64 cap (~2.7 MB binary audio, safely under Vercel's 4.5 MB request body limit)
+// ~3.6 MB base64 cap (~2.7 MB binary audio)
 const MAX_BASE64_CHARS = 3_600_000;
 
 const RESTRAINED_SYSTEM_PROMPT = `你是中文闪念纸笺应用「折声 · Fold」的听写与克制整理助手。
 请仔细聆听用户的原声录音（可能是普通话、轻声口语、或中英混说），严格遵循「克制忠实」原则输出一个 JSON 对象，不要输出任何额外说明或 Markdown 代码块：
 1. transcript：高精度的原话转写，使用自然简体中文（保留用户原本夹杂的英文单词）和流畅标点。
-2. todoContent：将这句话整理为一条干脆的待办事项——仅去除“嗯、呃、啊、那个、就是说”等口头禅，100% 保留用户原本的用词和动作意图，不要凭空编造未说过的步骤。
-3. dueLabel：如果原话包含明确或可推断的时间点（如“明天上午十点”→“明天 10:00”、“周五下午”、“今晚”、“周末”），提炼为极简时间短语；若未提到时间，填 null。
-4. ideaContent：将这句话作为灵感/随想纸笺保留——去除明显口头禅并理顺标点，**忠实保留用户自己的语气、意象和留白，绝不改写成油腻鸡汤、说教或公众号文风**。
+2. dueLabel：检测原话是否包含**任何时间表达**——包括具体时间（如“明天上午十点”→“明天 10:00”、“周五下午”、“今晚 20:00”、“周末”）或相对口语时间（如“等一下”→“5分钟后”、“一会儿”→“5分钟后”、“十分钟后”、“半小时后”）；如果原话完全没提任何时间，必须填 null。
+3. todoContent：正面卡（随记/待办）的克制整理文本——仅去除“嗯、呃、啊、那个、就是说”等口头禅，100% 保留用户原本的用词和意图。若含时间表达，整理成干脆的待办行动句；若不含时间，保留温和自然的随记语气，绝不编造未说过的步骤。
+4. ideaContent：背面卡（灵感纸笺）文本——去除明显口头禅并理顺标点，**忠实保留用户自己的语气、意象和留白，绝不改写成油腻鸡汤、说教或公众号文风**。
 5. ideaTitle：仅当 ideaContent 去掉标点后超过 16 个字时，提炼一个 4–10 字的克制编辑风短标题；如果是 16 字以内的短句，必须填 null（不要把短句重复写成标题）。
-6. recommended：判断用户说这句话的本意更偏行动提醒（"todo"）还是感想/观察/碎片灵感（"idea"）。
+6. recommended：严格遵循三态规则——如果原话包含任何时间表达（dueLabel 非空）则填 "todo"；若不含时间且偏向感悟/观点/金句/创意填 "idea"；其余日常记录与零压力备忘一律填 "memo"。
 
 严格输出 JSON 字段：
-{"transcript": string, "todoContent": string, "dueLabel": string | null, "ideaTitle": string | null, "ideaContent": string, "recommended": "todo" | "idea"}`;
+{"transcript": string, "todoContent": string, "dueLabel": string | null, "ideaTitle": string | null, "ideaContent": string, "recommended": "memo" | "todo" | "idea"}`;
 
 export function timingSafeEqualStr(a: string, b: string): boolean {
   const maxLen = Math.max(a.length, b.length);
@@ -147,7 +148,7 @@ export function parseStructuredModelJson(rawText: string): {
   dueLabel?: string;
   ideaTitle?: string;
   ideaContent: string;
-  recommended: 'todo' | 'idea';
+  recommended: CloudRecommendedCategory;
 } | null {
   const trimmed = rawText
     .trim()
@@ -184,7 +185,16 @@ export function parseStructuredModelJson(rawText: string): {
         ? obj.dueLabel.trim()
         : undefined;
 
-    const recommended: 'todo' | 'idea' = obj.recommended === 'idea' ? 'idea' : 'todo';
+    let recommended: CloudRecommendedCategory;
+    if (dueLabel) {
+      recommended = obj.recommended === 'idea' ? 'idea' : 'todo';
+    } else if (obj.recommended === 'idea') {
+      recommended = 'idea';
+    } else if (obj.recommended === 'todo') {
+      recommended = 'memo';
+    } else {
+      recommended = 'memo';
+    }
 
     return {
       transcript: transcript || baseText,
@@ -369,7 +379,6 @@ async function transcribeWithSenseVoice(
       };
     }
 
-    // Optional restrained structuring with free SiliconFlow Qwen model; gracefully fall back to clean transcript if skipped
     const llmModel = (env.SILICONFLOW_LLM_MODEL || 'Qwen/Qwen2.5-7B-Instruct').trim();
     try {
       const chatResp = await fetchImpl('https://api.siliconflow.cn/v1/chat/completions', {
@@ -414,7 +423,7 @@ async function transcribeWithSenseVoice(
       transcript,
       todoContent: transcript,
       ideaContent: transcript,
-      recommended: 'todo',
+      recommended: 'memo',
     };
   } catch (err) {
     console.error('[Fold SenseVoice] error:', err);
@@ -469,7 +478,7 @@ export async function handleTranscribeAudio(
       ok: false,
       status: 503,
       code: 'NO_PROVIDER',
-      message: '云端语音引擎尚未配置 API Key（请在 Vercel 环境变量中填入 GEMINI_API_KEY 或 SILICONFLOW_API_KEY）',
+      message: '云端语音引擎尚未配置 API Key（请在环境变量中填入 GEMINI_API_KEY 或 SILICONFLOW_API_KEY）',
     };
   }
 

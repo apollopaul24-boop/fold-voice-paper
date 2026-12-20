@@ -1,5 +1,5 @@
-import { extractTodosFromClause } from './thoughtOrganizer';
-import type { DualProposals, FoldSettings, VoiceEngineChoice } from '../types/fold';
+import { extractTimeTrigger, extractTodosFromClause } from './thoughtOrganizer';
+import type { DualProposals, FoldSettings, NoteCategory, VoiceEngineChoice } from '../types/fold';
 
 export interface CloudVoiceHealth {
   reachable: boolean;
@@ -22,7 +22,7 @@ export interface CloudTranscribeSuccess {
   dueLabel?: string;
   ideaTitle?: string;
   ideaContent: string;
-  recommended: 'todo' | 'idea';
+  recommended: NoteCategory;
 }
 
 export interface CloudTranscribeFailure {
@@ -170,18 +170,33 @@ export function buildDualProposalsFromCloud(
   durationSec?: number
 ): DualProposals {
   const now = Date.now();
-  const todoContent = cloud.todoContent || cloud.transcript;
+  const primaryText = cloud.todoContent || cloud.transcript;
   const ideaContent = cloud.ideaContent || cloud.transcript;
-  const todos = extractTodosFromClause(todoContent);
+
+  // 在设备本机时区下，优先结合原文与云端 dueLabel 解析精确目标时间戳 dueAt
+  const fromTranscript = extractTimeTrigger(cloud.transcript, now);
+  const fromCloudLabel = cloud.dueLabel ? extractTimeTrigger(cloud.dueLabel, now) : undefined;
+  const resolvedTime = fromTranscript ?? fromCloudLabel ?? (cloud.dueLabel ? { dueLabel: cloud.dueLabel } : undefined);
+
+  const hasTimeTrigger = Boolean(resolvedTime);
+  const primaryCategory: NoteCategory = hasTimeTrigger ? 'todo' : 'memo';
+  const todos = hasTimeTrigger ? extractTodosFromClause(primaryText) : [];
+  const recommended: NoteCategory = hasTimeTrigger
+    ? 'todo'
+    : cloud.recommended === 'idea'
+      ? 'idea'
+      : 'memo';
 
   return {
-    recommended: cloud.recommended,
-    todo: {
-      id: makeId('todo'),
+    hasTimeTrigger,
+    recommended,
+    primary: {
+      id: makeId(hasTimeTrigger ? 'todo' : 'memo'),
       createdAt: now,
-      category: 'todo',
-      dueLabel: cloud.dueLabel,
-      content: todoContent,
+      category: primaryCategory,
+      dueLabel: resolvedTime?.dueLabel,
+      dueAt: resolvedTime?.dueAt,
+      content: primaryText,
       rawTranscript: cloud.transcript,
       todos,
       audioId,

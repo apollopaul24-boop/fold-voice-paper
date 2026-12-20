@@ -43,7 +43,7 @@ describe('transcribeCore (Cloud Serverless Voice Backend)', () => {
     expect(health.providers).toEqual({ gemini: true, sensevoice: true });
   });
 
-  it('parses restrained structured JSON and suppresses redundant title for crisp short lines', () => {
+  it('parses tri-state structured JSON: memo when untimed, todo when timed, idea for reflections', () => {
     const shortParsed = parseStructuredModelJson(`\`\`\`json
       {
         "transcript": "大风刮过的时候，整条街安静了。",
@@ -58,7 +58,20 @@ describe('transcribeCore (Cloud Serverless Voice Backend)', () => {
     expect(shortParsed?.ideaTitle).toBeUndefined();
     expect(shortParsed?.recommended).toBe('idea');
 
-    const longParsed = parseStructuredModelJson(
+    const untimedMemo = parseStructuredModelJson(
+      JSON.stringify({
+        transcript: '楼下新开的咖啡店拿铁味道挺干净',
+        todoContent: '楼下新开的咖啡店拿铁味道挺干净',
+        dueLabel: null,
+        ideaTitle: null,
+        ideaContent: '楼下新开的咖啡店拿铁味道挺干净。',
+        recommended: 'todo', // no time cue -> gently normalized to 'memo'
+      })
+    );
+    expect(untimedMemo?.dueLabel).toBeUndefined();
+    expect(untimedMemo?.recommended).toBe('memo');
+
+    const timedTodo = parseStructuredModelJson(
       JSON.stringify({
         transcript: '明天上午十点记得给房东转水电费，顺便去干洗店把大衣取回来，别又拖到周末。',
         todoContent: '给房东转水电费，顺便去干洗店取大衣',
@@ -68,9 +81,9 @@ describe('transcribeCore (Cloud Serverless Voice Backend)', () => {
         recommended: 'todo',
       })
     );
-    expect(longParsed?.dueLabel).toBe('明天 10:00');
-    expect(longParsed?.ideaTitle).toBe('别再把小事拖到周末');
-    expect(longParsed?.recommended).toBe('todo');
+    expect(timedTodo?.dueLabel).toBe('明天 10:00');
+    expect(timedTodo?.ideaTitle).toBe('别再把小事拖到周末');
+    expect(timedTodo?.recommended).toBe('todo');
   });
 
   it('transcribes via Gemini Flash and falls back cleanly on 404 model alias', async () => {
@@ -120,6 +133,7 @@ describe('transcribeCore (Cloud Serverless Voice Backend)', () => {
       expect(res.model).toBe('gemini-flash-lite-latest');
       expect(res.dueLabel).toBe('明天 15:00');
       expect(res.todoContent).toBe('买杯瑞幸生椰拿铁');
+      expect(res.recommended).toBe('todo');
     }
   });
 

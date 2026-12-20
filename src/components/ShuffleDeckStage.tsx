@@ -1,24 +1,25 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { ArrowDown, ArrowUp, Pause, Play } from 'lucide-react';
-import { EmblemIcon } from './EmblemIcon';
+import { ArrowDown, ArrowUp, Clock, Pause, Play, X } from 'lucide-react';
+import { EmblemIcon, MemoMarkIcon } from './EmblemIcon';
 import { playCardShuffle, playSkinTick } from '../engine/soundFoley';
+import { resolvePresetDue, type QuickDuePreset } from '../engine/thoughtOrganizer';
 import { formatDuration } from '../store/foldStore';
 import type {
   DualProposals,
   IdeaEmblemId,
-  NoteCategory,
   StagePaletteMeta,
   TodoEmblemId,
 } from '../types/fold';
 
 type AnyStageSkin = StagePaletteMeta & { id: string };
+export type DeckSide = 'primary' | 'idea';
 
-const BASE_DUE_CYCLE = ['今天', '明天', '周末', ''] as const;
+const QUICK_DUE_CYCLE: QuickDuePreset[] = ['5min', '30min', 'today', 'tomorrow', 'weekend', 'none'];
 
 interface ShuffleDeckStageProps {
   proposals: DualProposals;
-  activeKind: NoteCategory;
+  activeSide: DeckSide;
   skin: AnyStageSkin;
   todoEmblemId: TodoEmblemId;
   ideaEmblemId: IdeaEmblemId;
@@ -26,17 +27,17 @@ interface ShuffleDeckStageProps {
   hapticsEnabled: boolean;
   pendingAudioBlob: Blob | null;
   flushingToBox: boolean;
-  liveSwipeY: number; // Real-time damped full-window drag offset (-110..110)
+  liveSwipeY: number;
   isDraggingDeck: boolean;
   onEditingChange: (editing: boolean) => void;
-  onChangeKind: (next: NoteCategory) => void;
-  onUpdateTodo: (patch: { content?: string; dueLabel?: string }) => void;
+  onChangeSide: (next: DeckSide) => void;
+  onUpdatePrimary: (patch: { content?: string; dueLabel?: string; dueAt?: number; clearDue?: boolean }) => void;
   onUpdateIdea: (patch: { title?: string; content?: string }) => void;
 }
 
 export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
   proposals,
-  activeKind,
+  activeSide,
   skin,
   todoEmblemId,
   ideaEmblemId,
@@ -47,21 +48,24 @@ export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
   liveSwipeY,
   isDraggingDeck,
   onEditingChange,
-  onChangeKind,
-  onUpdateTodo,
+  onChangeSide,
+  onUpdatePrimary,
   onUpdateIdea,
 }) => {
   const isObsidian = skin.id === 'M19' || skin.id === 'W19';
-  const isTodoFront = activeKind === 'todo';
+  const isPrimaryFront = activeSide === 'primary';
+  const isTodoElevated = proposals.primary.category === 'todo';
+  const primaryLabel = isTodoElevated ? '待办' : '随记';
 
   const [playingAudio, setPlayingAudio] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
 
-  const initialDueRef = useRef<string | undefined>(proposals.todo.dueLabel);
+  // Cycle index for tapping the time pill cleanly through presets
+  const presetCursorRef = useRef(-1);
   useEffect(() => {
-    initialDueRef.current = proposals.todo.dueLabel;
-  }, [proposals.todo.id]);
+    presetCursorRef.current = -1;
+  }, [proposals.primary.id]);
 
   useEffect(() => {
     return () => {
@@ -70,30 +74,29 @@ export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
     };
   }, []);
 
-  const dueCycle = useMemo(() => {
-    const items: string[] = [];
-    const orig = initialDueRef.current;
-    if (orig && !BASE_DUE_CYCLE.includes(orig as (typeof BASE_DUE_CYCLE)[number])) {
-      items.push(orig);
-    }
-    BASE_DUE_CYCLE.forEach((d) => {
-      if (!items.includes(d)) items.push(d);
-    });
-    return items;
-  }, [proposals.todo.id]);
-
   const cycleDue = () => {
     playSkinTick(soundEnabled, hapticsEnabled);
-    const curr = proposals.todo.dueLabel ?? '';
-    const idx = dueCycle.indexOf(curr);
-    const next = dueCycle[(idx + 1) % dueCycle.length];
-    onUpdateTodo({ dueLabel: next || undefined });
+    presetCursorRef.current = (presetCursorRef.current + 1) % QUICK_DUE_CYCLE.length;
+    const preset = QUICK_DUE_CYCLE[presetCursorRef.current];
+    if (preset === 'none') {
+      onUpdatePrimary({ clearDue: true });
+      return;
+    }
+    const resolved = resolvePresetDue(preset);
+    onUpdatePrimary({ dueLabel: resolved.dueLabel, dueAt: resolved.dueAt });
   };
 
-  const flipTo = (next: NoteCategory) => {
-    if (next === activeKind || flushingToBox) return;
+  const clearDueBackToMemo = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    playSkinTick(soundEnabled, hapticsEnabled);
+    presetCursorRef.current = QUICK_DUE_CYCLE.length - 1;
+    onUpdatePrimary({ clearDue: true });
+  };
+
+  const flipTo = (next: DeckSide) => {
+    if (next === activeSide || flushingToBox) return;
     playCardShuffle(next === 'idea' ? 'up' : 'down', soundEnabled, hapticsEnabled);
-    onChangeKind(next);
+    onChangeSide(next);
   };
 
   const handleToggleAudio = (e: React.MouseEvent) => {
@@ -121,19 +124,19 @@ export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
     window.setTimeout(() => setPlayingAudio(false), 1600);
   };
 
-  // Smooth interactive drag progress (0..1) so BOTH front & back cards breathe with full-window swipes!
-  const upProgress = isTodoFront ? Math.max(0, Math.min(1, -liveSwipeY / 78)) : 0;
-  const downProgress = !isTodoFront ? Math.max(0, Math.min(1, liveSwipeY / 78)) : 0;
+  const upProgress = isPrimaryFront ? Math.max(0, Math.min(1, -liveSwipeY / 78)) : 0;
+  const downProgress = !isPrimaryFront ? Math.max(0, Math.min(1, liveSwipeY / 78)) : 0;
 
   const dragTransition = isDraggingDeck
     ? { type: 'tween' as const, duration: 0.04, ease: 'linear' as const }
     : { type: 'spring' as const, stiffness: 260, damping: 24, mass: 0.9 };
 
-  // High-taste matte museum surface palette (ZERO loud orange/green borders!)
-  const todoBg = isObsidian ? '#272420' : '#FAF8F2';
-  const todoInk = isObsidian ? '#F4F2EC' : '#161513';
-  const todoMuted = isObsidian ? 'rgba(244, 242, 236, 0.52)' : '#8C8477';
+  // Matte museum palette: warm cotton paper for Memo/Todo, pale sage for Idea (zero extra loud hues!)
+  const primaryBg = isObsidian ? '#272420' : '#FAF8F2';
+  const primaryInk = isObsidian ? '#F4F2EC' : '#161513';
+  const primaryMuted = isObsidian ? 'rgba(244, 242, 236, 0.52)' : '#8C8477';
   const todoAccent = isObsidian ? '#E69274' : '#B14E2E';
+  const memoInkAccent = isObsidian ? '#E2DDD3' : '#3C3832';
 
   const ideaBg = isObsidian ? '#1F2821' : '#EDF2EA';
   const ideaBackBg = isObsidian ? '#1A231C' : '#DFE6DC';
@@ -149,14 +152,19 @@ export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
     ? '0 14px 28px -16px rgba(0, 0, 0, 0.44)'
     : '0 12px 28px -16px rgba(26, 25, 23, 0.1)';
 
+  const primaryBadgeColor = useMemo(
+    () => (isTodoElevated ? todoAccent : memoInkAccent),
+    [isTodoElevated, todoAccent, memoInkAccent]
+  );
+
   return (
     <div className="relative w-full h-[356px] flex items-center justify-center select-none">
-      {/* ==================== CARD A: IDEA CARD (淡松烟纸面 + 柔雾大双引号水印) ==================== */}
+      {/* ==================== CARD A: IDEA CARD (淡松烟纸面 + 开篇柔雾双引号) ==================== */}
       <motion.div
         initial={{ y: -12, scale: 0.88, opacity: 0, rotate: 6 }}
         animate={
           flushingToBox
-            ? !isTodoFront
+            ? !isPrimaryFront
               ? {
                   x: 78,
                   y: 230,
@@ -171,7 +179,7 @@ export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
                   opacity: 0,
                   transition: { duration: 0.26, ease: 'easeOut' },
                 }
-            : !isTodoFront
+            : !isPrimaryFront
               ? {
                   x: 0,
                   y: -4 + liveSwipeY * 0.72,
@@ -190,21 +198,21 @@ export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
                 }
         }
         onClick={() => {
-          if (isTodoFront && !flushingToBox && !isDraggingDeck) {
+          if (isPrimaryFront && !flushingToBox && !isDraggingDeck) {
             flipTo('idea');
           }
         }}
         style={{
-          zIndex: !isTodoFront ? 20 : 10,
-          backgroundColor: !isTodoFront ? ideaBg : ideaBackBg,
+          zIndex: !isPrimaryFront ? 20 : 10,
+          backgroundColor: !isPrimaryFront ? ideaBg : ideaBackBg,
           color: ideaInk,
-          boxShadow: !isTodoFront ? frontShadow : backShadow,
+          boxShadow: !isPrimaryFront ? frontShadow : backShadow,
         }}
         className={`absolute w-full max-w-[326px] h-[288px] rounded-[28px] px-6 pt-5 pb-5 flex flex-col justify-between overflow-hidden ${
-          isTodoFront ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
+          isPrimaryFront ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
         }`}
       >
-        {/* User's beloved soft sage double-quote watermark ("小逗号") gracefully blended into the paper! */}
+        {/* Opening double-quote watermark ("小逗号") while drafting an Idea */}
         <span
           aria-hidden="true"
           className="font-editorial pointer-events-none select-none absolute left-5 top-[60px] text-[112px] leading-[0.76]"
@@ -213,7 +221,7 @@ export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
           “
         </span>
 
-        {/* Top Bar: Hand-drawn Idea Emblem + Directional Gesture Whisper */}
+        {/* Top Bar */}
         <div className="relative z-10 flex items-center justify-between gap-2">
           <div className="inline-flex items-center gap-2">
             <EmblemIcon id={ideaEmblemId} size={20} darkSurface={isObsidian} />
@@ -222,7 +230,7 @@ export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
             </span>
           </div>
 
-          {isTodoFront ? (
+          {isPrimaryFront ? (
             <span
               className="inline-flex items-center gap-1 text-[10.5px] transition-opacity"
               style={{ color: ideaAccent, opacity: 0.78 + upProgress * 0.22 }}
@@ -235,20 +243,20 @@ export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                flipTo('todo');
+                flipTo('primary');
               }}
               className="inline-flex items-center gap-1 text-[10.5px] opacity-70 hover:opacity-100 cursor-pointer transition-opacity"
               style={{ color: ideaMuted }}
             >
               <ArrowDown className="w-3 h-3" />
-              {downProgress > 0.55 ? '松手回待办' : '下滑回待办'}
+              {downProgress > 0.55 ? `松手回${primaryLabel}` : `下滑回${primaryLabel}`}
             </button>
           )}
         </div>
 
-        {/* Center: Pure Borderless Editorial Typography */}
+        {/* Center Editorial Typography */}
         <div className="relative z-10 flex-1 flex flex-col justify-center py-3 min-h-0">
-          {!isTodoFront && proposals.idea.title && (
+          {!isPrimaryFront && proposals.idea.title && (
             <input
               type="text"
               value={proposals.idea.title}
@@ -261,7 +269,7 @@ export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
             />
           )}
 
-          {!isTodoFront ? (
+          {!isPrimaryFront ? (
             <textarea
               rows={3}
               value={proposals.idea.content}
@@ -300,12 +308,12 @@ export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
         </div>
       </motion.div>
 
-      {/* ==================== CARD B: TODO CARD (温润厚棉纸 + 无框直写 + 单点时间循环) ==================== */}
+      {/* ==================== CARD B: PRIMARY CARD (默认「随记」；含时间自动升格「待办」) ==================== */}
       <motion.div
         initial={{ y: 42, scale: 0.92, opacity: 0 }}
         animate={
           flushingToBox
-            ? isTodoFront
+            ? isPrimaryFront
               ? {
                   x: 78,
                   y: 230,
@@ -320,7 +328,7 @@ export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
                   opacity: 0,
                   transition: { duration: 0.26, ease: 'easeOut' },
                 }
-            : isTodoFront
+            : isPrimaryFront
               ? {
                   x: 0,
                   y: 12 + liveSwipeY * 0.72,
@@ -339,106 +347,138 @@ export const ShuffleDeckStage: React.FC<ShuffleDeckStageProps> = ({
                 }
         }
         onClick={() => {
-          if (!isTodoFront && !flushingToBox && !isDraggingDeck) {
-            flipTo('todo');
+          if (!isPrimaryFront && !flushingToBox && !isDraggingDeck) {
+            flipTo('primary');
           }
         }}
         style={{
-          zIndex: isTodoFront ? 20 : 10,
-          backgroundColor: todoBg,
-          color: todoInk,
-          boxShadow: isTodoFront ? frontShadow : backShadow,
+          zIndex: isPrimaryFront ? 20 : 10,
+          backgroundColor: primaryBg,
+          color: primaryInk,
+          boxShadow: isPrimaryFront ? frontShadow : backShadow,
         }}
         className={`absolute w-full max-w-[326px] h-[288px] rounded-[28px] px-6 pt-5 pb-5 flex flex-col justify-between overflow-hidden ${
-          !isTodoFront ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
+          !isPrimaryFront ? 'cursor-pointer' : 'cursor-grab active:cursor-grabbing'
         }`}
       >
-        {/* Top Bar: Hand-drawn Todo Emblem + Tap-to-Cycle Quiet Time Label */}
+        {/* Top Bar: Quiet Memo Mark OR Elevated Todo Emblem + Time Pill */}
         <div className="flex items-center justify-between gap-2">
           <div className="inline-flex items-center gap-2">
-            <EmblemIcon id={todoEmblemId} size={20} darkSurface={isObsidian} />
-            <span className="text-[12.5px] font-medium tracking-[0.03em]" style={{ color: todoAccent }}>
-              待办
+            {isTodoElevated ? (
+              <EmblemIcon id={todoEmblemId} size={20} darkSurface={isObsidian} />
+            ) : (
+              <MemoMarkIcon size={18} darkSurface={isObsidian} />
+            )}
+            <span className="text-[12.5px] font-medium tracking-[0.03em]" style={{ color: primaryBadgeColor }}>
+              {primaryLabel}
             </span>
           </div>
 
-          {isTodoFront && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                cycleDue();
-              }}
-              title="轻点切换时间"
-              className="text-[11px] px-2.5 py-0.5 rounded-full cursor-pointer transition-opacity hover:opacity-85"
-              style={{
-                backgroundColor: proposals.todo.dueLabel
-                  ? isObsidian
-                    ? 'rgba(227,132,100,0.16)'
-                    : 'rgba(217,119,87,0.11)'
-                  : 'transparent',
-                color: proposals.todo.dueLabel ? todoAccent : todoMuted,
-              }}
-            >
-              {proposals.todo.dueLabel || '+ 设时间'}
-            </button>
+          {isPrimaryFront && (
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  cycleDue();
+                }}
+                title={isTodoElevated ? '轻点切换提醒时间' : '设时间后转为待办'}
+                className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full cursor-pointer transition-opacity hover:opacity-85"
+                style={{
+                  backgroundColor: isTodoElevated
+                    ? isObsidian
+                      ? 'rgba(227,132,100,0.18)'
+                      : 'rgba(217,119,87,0.12)'
+                    : 'transparent',
+                  color: isTodoElevated ? todoAccent : primaryMuted,
+                }}
+              >
+                {isTodoElevated && <Clock className="w-2.5 h-2.5" />}
+                <span>{proposals.primary.dueLabel || '+ 设时间'}</span>
+              </button>
+
+              {isTodoElevated && (
+                <button
+                  type="button"
+                  onClick={clearDueBackToMemo}
+                  aria-label="清除时间并降回随记"
+                  title="清除时间，降回随记"
+                  className="w-5 h-5 rounded-full inline-flex items-center justify-center opacity-55 hover:opacity-100 cursor-pointer transition-opacity"
+                  style={{ color: primaryMuted }}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
           )}
         </div>
 
-        {/* Center: Pure Borderless Checkbox + Direct Serif Writing */}
+        {/* Center: Checkbox ONLY when elevated to Todo; pure unpressured cotton paper for Memo! */}
         <div className="flex-1 flex items-center py-3 min-h-0">
           <div className="w-full flex items-start gap-3">
-            <span
-              className="mt-[7px] w-[17px] h-[17px] rounded-[5px] border-[1.7px] shrink-0"
-              style={{ borderColor: '#D97757' }}
-            />
-            {isTodoFront ? (
+            {isTodoElevated && (
+              <span
+                className="mt-[7px] w-[17px] h-[17px] rounded-[5px] border-[1.7px] shrink-0"
+                style={{ borderColor: '#D97757' }}
+              />
+            )}
+            {isPrimaryFront ? (
               <textarea
                 rows={3}
-                value={proposals.todo.content}
+                value={proposals.primary.content}
                 onFocus={() => onEditingChange(true)}
                 onBlur={() => onEditingChange(false)}
-                onChange={(e) => onUpdateTodo({ content: e.target.value })}
-                style={{ color: todoInk, caretColor: '#D97757' }}
+                onChange={(e) => onUpdatePrimary({ content: e.target.value })}
+                style={{ color: primaryInk, caretColor: isTodoElevated ? '#D97757' : primaryInk }}
                 className="w-full bg-transparent border-0 outline-none resize-none font-editorial text-[21px] leading-[1.58] overflow-y-auto"
               />
             ) : (
               <p className="font-editorial text-[17px] leading-[1.55] line-clamp-2 opacity-60">
-                {proposals.todo.content}
+                {proposals.primary.content}
               </p>
             )}
           </div>
         </div>
 
         {/* Bottom Quiet Footer */}
-        <div className="flex items-center justify-between text-[10.5px]" style={{ color: todoMuted }}>
-          {isTodoFront ? (
+        <div className="flex items-center justify-between text-[10.5px]" style={{ color: primaryMuted }}>
+          {isPrimaryFront ? (
             <>
-              <span>全屏任意处上滑切灵感</span>
-              {proposals.todo.audioDurationSec ? (
+              <span>{isTodoElevated ? '已识别时间 · 点×可降回随记' : '全屏任意处上滑切灵感'}</span>
+              {proposals.primary.audioDurationSec ? (
                 <button
                   type="button"
                   onClick={handleToggleAudio}
                   className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full cursor-pointer transition-opacity hover:opacity-90"
                   style={{
-                    backgroundColor: isObsidian ? 'rgba(227,132,100,0.16)' : 'rgba(217,119,87,0.11)',
-                    color: todoAccent,
+                    backgroundColor: isTodoElevated
+                      ? isObsidian
+                        ? 'rgba(227,132,100,0.16)'
+                        : 'rgba(217,119,87,0.11)'
+                      : isObsidian
+                        ? 'rgba(244,242,236,0.1)'
+                        : 'rgba(20,20,19,0.06)',
+                    color: primaryBadgeColor,
                   }}
                 >
                   {playingAudio ? <Pause className="w-2.5 h-2.5 fill-current" /> : <Play className="w-2.5 h-2.5 fill-current" />}
-                  <span className="tabular-nums">{formatDuration(proposals.todo.audioDurationSec)}</span>
+                  <span className="tabular-nums">{formatDuration(proposals.primary.audioDurationSec)}</span>
                 </button>
               ) : null}
             </>
           ) : (
             <div className="w-full flex items-center justify-between">
-              <span className="inline-flex items-center gap-1.5" style={{ color: todoAccent }}>
-                <EmblemIcon id={todoEmblemId} size={15} darkSurface={isObsidian} />
-                待办
+              <span className="inline-flex items-center gap-1.5" style={{ color: primaryBadgeColor }}>
+                {isTodoElevated ? (
+                  <EmblemIcon id={todoEmblemId} size={15} darkSurface={isObsidian} />
+                ) : (
+                  <MemoMarkIcon size={14} darkSurface={isObsidian} />
+                )}
+                {primaryLabel}
               </span>
               <span className="inline-flex items-center gap-1 opacity-85">
                 <ArrowDown className="w-3 h-3" />
-                {downProgress > 0.55 ? '松手回待办' : '全屏下滑回待办'}
+                {downProgress > 0.55 ? `松手回${primaryLabel}` : `全屏下滑回${primaryLabel}`}
               </span>
             </div>
           )}
