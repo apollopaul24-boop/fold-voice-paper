@@ -218,16 +218,28 @@ describe('timeGreetings (Timezone Slot & R1 Rotation)', () => {
     };
   };
 
-  it('maps local hours accurately into day, evening, and lateNight slots', () => {
+  it('maps local hours accurately into day, evening (from 18:00), and lateNight slots', () => {
     expect(getTimeSlot(new Date(2026, 11, 20, 5, 59))).toBe('lateNight');
     expect(getTimeSlot(new Date(2026, 11, 20, 6, 0))).toBe('day');
-    expect(getTimeSlot(new Date(2026, 11, 20, 18, 59))).toBe('day');
-    expect(getTimeSlot(new Date(2026, 11, 20, 19, 0))).toBe('evening');
+    expect(getTimeSlot(new Date(2026, 11, 20, 17, 59))).toBe('day');
+    expect(getTimeSlot(new Date(2026, 11, 20, 18, 0))).toBe('evening');
+    expect(getTimeSlot(new Date(2026, 11, 20, 18, 30))).toBe('evening');
     expect(getTimeSlot(new Date(2026, 11, 20, 23, 59))).toBe('evening');
     expect(getTimeSlot(new Date(2026, 11, 21, 0, 0))).toBe('lateNight');
     expect(TIME_GREETINGS.day.length).toBe(5);
     expect(TIME_GREETINGS.evening.length).toBe(5);
     expect(TIME_GREETINGS.lateNight.length).toBe(5);
+
+    // 下午 16:30 绝不再出现“咖啡时间(D01)”或“振奋一下(D02)”
+    const lateAfternoonStorage = makeMemoryStorage();
+    for (let i = 0; i < 6; i++) {
+      const g = pickGreetingForVisit(new Date(2026, 11, 20, 16, 30), {
+        forceAdvance: true,
+        storage: lateAfternoonStorage,
+      });
+      expect(g.id).not.toBe('D01');
+      expect(g.id).not.toBe('D02');
+    }
   });
 
   it('rotates on fresh open, 15m return, and slot boundary without repeating back-to-back', () => {

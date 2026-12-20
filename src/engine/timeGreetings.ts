@@ -13,8 +13,8 @@ const AWAY_ROTATE_MS = 15 * 60 * 1000; // 退到后台满 15 分钟重逢后轮�
 
 /**
  * 3 个本机时区档 × 5 条极简克制文案（零天气假设、零说教抒情）
- * - 白昼 (06:00–18:59)
- * - 入夜 (19:00–23:59)
+ * - 白昼 (06:00–17:59，其中 16:00 后自动避开“咖啡时间 / 振奋一下”)
+ * - 入夜 (18:00–23:59)
  * - 凌晨 (00:00–05:59)
  */
 export const TIME_GREETINGS: Record<TimeGreetingSlot, TimeGreetingItem[]> = {
@@ -49,8 +49,8 @@ interface PersistedGreetingState {
 
 export function getTimeSlot(date: Date = new Date()): TimeGreetingSlot {
   const h = date.getHours();
-  if (h >= 6 && h < 19) return 'day';
-  if (h >= 19) return 'evening';
+  if (h >= 6 && h < 18) return 'day';
+  if (h >= 18) return 'evening';
   return 'lateNight';
 }
 
@@ -87,7 +87,12 @@ export function pickGreetingForVisit(
   options: { forceAdvance?: boolean; storage?: Storage | null } = {}
 ): TimeGreetingItem {
   const slot = getTimeSlot(now);
-  const pool = TIME_GREETINGS[slot];
+  const rawPool = TIME_GREETINGS[slot];
+  // 下午 16:00 之后不再提示“咖啡时间 / 振奋一下”，贴合真实生活作息
+  const pool =
+    slot === 'day' && now.getHours() >= 16
+      ? rawPool.filter((item) => item.id !== 'D01' && item.id !== 'D02')
+      : rawPool;
   const prev = readPersistedState(options.storage);
   const nowMs = now.getTime();
 
