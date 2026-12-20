@@ -1265,6 +1265,7 @@ export const CatchView: React.FC<CatchViewProps> = ({
         >
           <WriteStageView
             active={writeLayerActive}
+            greeting={greeting}
             settings={settings}
             draft={writeDraft}
             keyboardOpen={keyboardOpen}

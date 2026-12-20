@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { CalendarPlus, ChevronDown, Clock, Download, Pause, Play, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { DryBrushStrike } from './DryBrushStrike';
+import { DryBrushStroke } from './DryBrushStroke';
 import { EmblemIcon, MemoMarkIcon } from './EmblemIcon';
 import { getAudioBlob } from '../store/audioVault';
 import { formatDuration, formatRelativeTime } from '../store/foldStore';
@@ -10,10 +11,24 @@ import { resolvePresetDue, type QuickDuePreset } from '../engine/thoughtOrganize
 import { downloadNoteIcs, formatDueBadge } from '../utils/icsExport';
 import type { BoxViewStyle, FoldNote, FoldSettings, NoteCategory } from '../types/fold';
 
-const CATEGORY_META: Record<NoteCategory, { label: string; dot: string }> = {
-  memo: { label: '随记', dot: '#4A453E' },
-  todo: { label: '待办', dot: '#D97757' },
-  idea: { label: '灵感', dot: '#5E8264' },
+/**
+ * 纸盒四态各自专属的高级矿物大地色（确保彼此完全不同且和谐克制）：
+ * - 全部：暖炭墨 #2B2926
+ * - 随记：青黛石板蓝 #557187
+ * - 待办：标志陶土红 #D97757
+ * - 灵感：松烟鼠尾草绿 #5E7C63
+ */
+const CATEGORY_META: Record<NoteCategory, { label: string; dot: string; stroke: string }> = {
+  memo: { label: '随记', dot: '#557187', stroke: '#557187' },
+  todo: { label: '待办', dot: '#D97757', stroke: '#D97757' },
+  idea: { label: '灵感', dot: '#5E7C63', stroke: '#5E7C63' },
+};
+
+const FILTER_STROKE_COLORS: Record<'all' | NoteCategory, string> = {
+  all: '#2B2926',
+  memo: '#557187',
+  todo: '#D97757',
+  idea: '#5E7C63',
 };
 
 const QUICK_TIME_OPTIONS: Array<{ id: QuickDuePreset; label: string }> = [
@@ -328,10 +343,11 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
       {/* ==================== STYLE A: INDEX CARD BOX (F3) ==================== */}
       {settings.boxViewStyle === 'cards' ? (
         <div className="flex-1 flex flex-col min-h-0">
-          {/* 4-Way Filter Underline Tabs: 全部 · 随记 · 待办 · 灵感 */}
-          <div className="px-5 pt-2.5 pb-2 flex items-center gap-5 text-[12.5px] border-b border-[#E9E3D6] overflow-x-auto">
+          {/* 4-Way U03 Dry-Brush Underline Filter Rail: 全部 · 随记 · 待办 · 灵感 (each with unique matte earth stroke!) */}
+          <div className="px-5 pt-3 pb-2.5 flex items-center gap-6 border-b border-[#E9E3D6] overflow-x-auto select-none">
             {(['all', 'memo', 'todo', 'idea'] as const).map((cat) => {
               const active = filter === cat;
+              const strokeColor = FILTER_STROKE_COLORS[cat];
               const label =
                 cat === 'all'
                   ? `全部 ${counts.total}`
@@ -350,23 +366,27 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                 <button
                   key={cat}
                   type="button"
+                  data-testid={`box-filter-${cat}`}
                   onClick={() => {
                     playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
                     setFilter(cat);
                   }}
-                  className={`pb-1.5 shrink-0 relative cursor-pointer transition-colors ${
-                    active ? 'text-[#141413] font-semibold' : 'text-[#8C8579]'
-                  }`}
+                  className="relative pb-[7px] pt-[1px] shrink-0 font-editorial text-[14px] tracking-[0.02em] leading-none cursor-pointer transition-opacity whitespace-nowrap"
+                  style={{
+                    color: active ? '#141413' : '#8C8579',
+                    fontWeight: active ? 600 : 400,
+                    opacity: active ? 1 : 0.72,
+                  }}
                 >
                   {label}
                   {active && (
-                    <span
-                      className="absolute left-0 right-0 -bottom-[9px] h-[2px] rounded-full"
-                      style={{
-                        backgroundColor:
-                          cat === 'idea' ? '#5E8264' : cat === 'memo' ? '#3E3A34' : '#D97757',
-                      }}
-                    />
+                    <motion.span
+                      layoutId="box-filter-brush"
+                      transition={{ type: 'spring', stiffness: 420, damping: 32, mass: 0.72 }}
+                      className="pointer-events-none absolute -left-[3px] -right-[3px] bottom-0 h-[6px]"
+                    >
+                      <DryBrushStroke color={strokeColor} />
+                    </motion.span>
                   )}
                 </button>
               );
@@ -522,15 +542,18 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                           transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
                           className="overflow-hidden"
                         >
-                          <div className="pt-2.5 pb-1 space-y-2 border-b border-dashed border-[#E2DACB] mb-2">
+                          <div className="pt-2.5 pb-1.5 space-y-2.5 border-b border-dashed border-[#E2DACB] mb-2">
                             <div className="flex items-center justify-between gap-2">
-                              <div className="inline-flex items-center p-0.5 rounded-full bg-[#EFE9DC] border border-[#E2DAC9]">
+                              {/* U03 Dry-Brush Underline Tri-State Switcher (随记 青黛蓝 / 灵感 松烟绿 / 待办 陶土红) */}
+                              <div className="inline-flex items-center gap-5 select-none">
                                 {(['memo', 'idea', 'todo'] as const).map((target) => {
                                   const active = note.category === target;
+                                  const strokeColor = CATEGORY_META[target].stroke;
                                   return (
                                     <button
                                       key={target}
                                       type="button"
+                                      data-testid={`card-switch-${target}`}
                                       onClick={() => {
                                         playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
                                         onChangeCategory(note.id, target);
@@ -538,13 +561,20 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                                           setEditingNoteId(null);
                                         }
                                       }}
-                                      className={`px-3 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
-                                        active
-                                          ? 'bg-[#FAF9F5] text-[#141413] shadow-[0_1px_2px_rgba(20,20,19,0.08)]'
-                                          : 'text-[#736C61] hover:text-[#141413]'
-                                      }`}
+                                      className="relative pb-[7px] pt-[1px] font-editorial text-[13.5px] tracking-[0.02em] leading-none cursor-pointer transition-opacity whitespace-nowrap"
+                                      style={{
+                                        color: active ? '#141413' : '#8A8377',
+                                        fontWeight: active ? 600 : 400,
+                                        opacity: active ? 1 : 0.68,
+                                      }}
                                     >
                                       {CATEGORY_META[target].label}
+                                      <span
+                                        className="pointer-events-none absolute -left-[3px] -right-[3px] bottom-0 h-[5.5px] transition-opacity duration-200"
+                                        style={{ opacity: active ? 1 : 0.24 }}
+                                      >
+                                        <DryBrushStroke color={strokeColor} className="w-full h-[5.5px]" />
+                                      </span>
                                     </button>
                                   );
                                 })}

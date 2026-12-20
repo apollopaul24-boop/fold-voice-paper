@@ -48,28 +48,33 @@
   border-radius: 999px;
 }
 
-/* ==================== P4 陶土点睛 · 严格锁轴活字标点（2s 节奏，零左右偏移） ==================== */
+/* ==================== P4 陶土点睛 · 纯正衬线严格锁轴活字标点（2s 节奏，零左右偏移） ==================== */
 .fold-punct-anchor {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: inline-block;
   vertical-align: baseline;
   will-change: transform;
+  font-weight: 500;
 }
 
+/* 使用 Newsreader 真衬线问号 '?'，行高收紧至 1em 并以字形光学正中心 (50% 44%) 为轴原地旋转 */
 .fold-punct-question {
-  margin-left: 0.1em;
-  position: relative;
-  top: 0.06em;
-  transform-origin: 50% 50%;
+  font-family: "Newsreader", Georgia, "Noto Serif SC", serif;
+  line-height: 1;
+  margin-left: 0.08em;
+  width: 0.56em;
+  text-align: center;
+  transform-origin: 50% 44%;
   animation: foldPunctQuestion 4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
+/* 使用 Noto Serif SC 真衬线空心句号 '。'，裁剪全角右侧多余空白，精准锁底原地轻弹 */
 .fold-punct-period {
-  margin-left: 0.14em;
-  position: relative;
-  top: 0.04em;
-  transform-origin: 50% 85%;
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  line-height: 1;
+  width: 0.56em;
+  text-align: left;
+  margin-left: 0.04em;
+  transform-origin: 26% 78%;
   animation: foldPunctPeriod 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 

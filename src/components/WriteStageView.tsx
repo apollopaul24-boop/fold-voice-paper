@@ -3,6 +3,8 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowRight, ArrowUpDown } from 'lucide-react';
 import { drawWriteSkin, getWriteFoleyStyle, getWriteSkinMeta } from '../engine/writeSkins';
 import { playKeystrokeFoley } from '../engine/soundFoley';
+import { LivingHeadline } from './LivingHeadline';
+import type { TimeGreetingItem } from '../engine/timeGreetings';
 import type { FoldSettings, WriteSkinId } from '../types/fold';
 
 interface WriteArtCanvasProps {
@@ -82,6 +84,7 @@ const WriteArtCanvas: React.FC<WriteArtCanvasProps> = ({
 
 interface WriteStageViewProps {
   active: boolean;
+  greeting: TimeGreetingItem;
   settings: FoldSettings;
   draft: string;
   keyboardOpen: boolean;
@@ -96,6 +99,7 @@ type RetreatMode = 'hero' | 'shrinking' | 'seal';
 
 export const WriteStageView: React.FC<WriteStageViewProps> = ({
   active,
+  greeting,
   settings,
   draft,
   keyboardOpen,
@@ -244,6 +248,7 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
   };
 
   const canSubmit = draft.trim().length > 0;
+  const showLivingPrompt = !inputFocused && draft.length === 0;
 
   return (
     <div className="flex-1 flex flex-col justify-between min-h-0 pt-2 pb-1 relative overflow-hidden">
@@ -258,13 +263,29 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
           {draft ? `${draft}\u200b` : '占'}
         </div>
 
-        {/* Frameless Editorial Paper Textarea */}
+        {/* Frameless Editorial Paper Textarea + Same-Position Living Headline (vanishes cleanly on tap/focus!) */}
         <div
           className="relative flex-1 min-h-0 flex flex-col"
           style={{
             maxHeight: retreatMode === 'seal' ? '100%' : `${Math.max(72, stageHeight - artBoxH - heroBottomLift - 6)}px`,
           }}
         >
+          <AnimatePresence>
+            {showLivingPrompt && (
+              <motion.div
+                key={`write-prompt-${greeting.id}`}
+                data-testid="write-living-prompt"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.14, ease: 'easeOut' }}
+                className="pointer-events-none absolute left-0 right-0 top-0 z-10"
+              >
+                <LivingHeadline greeting={greeting} skin={skin} />
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           <textarea
             ref={textareaRef}
             tabIndex={active ? 0 : -1}
@@ -278,12 +299,13 @@ export const WriteStageView: React.FC<WriteStageViewProps> = ({
                 handleSubmit();
               }
             }}
-            placeholder="此刻脑子里，刚闪过什么念头？"
+            aria-label="落纸输入念头"
+            placeholder=""
             style={{
               color: skin.ink,
               caretColor: skin.accent,
             }}
-            className="w-full flex-1 bg-transparent border-0 outline-none resize-none font-editorial text-[20px] sm:text-[22px] leading-[1.66] tracking-[-0.01em] placeholder:opacity-38 overflow-y-auto pr-1"
+            className="w-full flex-1 bg-transparent border-0 outline-none resize-none font-editorial text-[20px] sm:text-[22px] leading-[1.66] tracking-[-0.01em] overflow-y-auto pr-1"
           />
         </div>
 
