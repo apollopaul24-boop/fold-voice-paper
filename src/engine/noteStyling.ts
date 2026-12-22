@@ -1,27 +1,4 @@
-import type { CoverPresetId, CrayonColorId, StagePaletteMeta } from '../types/fold';
-
-export interface CoverPresetMeta {
-  id: CoverPresetId;
-  name: string;
-  hex: string;
-  /** Soft secondary tint for subtle organic paper-dot stippling */
-  dotHex: string;
-}
-
-/**
- * F04 终审定稿：参考 Notion 的 5 款高级大地纯色预设封面
- */
-export const COVER_PRESETS: CoverPresetMeta[] = [
-  { id: 'terracotta', name: '暖陶土', hex: '#D47C5E', dotHex: 'rgba(255, 250, 242, 0.16)' },
-  { id: 'sage', name: '松烟绿', hex: '#788B75', dotHex: 'rgba(255, 250, 242, 0.14)' },
-  { id: 'slate', name: '青黛蓝', hex: '#5C758A', dotHex: 'rgba(255, 250, 242, 0.14)' },
-  { id: 'sand', name: '暖沙褐', hex: '#CBBBA4', dotHex: 'rgba(255, 252, 247, 0.22)' },
-  { id: 'obsidian', name: '炭黑曜', hex: '#3A3530', dotHex: 'rgba(255, 250, 242, 0.12)' },
-];
-
-export function getCoverPresetMeta(id: CoverPresetId): CoverPresetMeta {
-  return COVER_PRESETS.find((c) => c.id === id) ?? COVER_PRESETS[0];
-}
+import type { CrayonColorId, StagePaletteMeta } from '../types/fold';
 
 export interface CrayonColorMeta {
   id: CrayonColorId;

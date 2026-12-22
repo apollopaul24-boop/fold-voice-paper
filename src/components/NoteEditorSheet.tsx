@@ -12,7 +12,6 @@ import {
   Eraser,
   Frame,
   Image as ImageIcon,
-  ImagePlus,
   Loader2,
   Mic,
   MoreHorizontal,
@@ -25,7 +24,6 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { CoverPickerSheet } from './CoverPickerSheet';
 import { DryBrushStrike } from './DryBrushStrike';
 import { DryBrushStroke } from './DryBrushStroke';
 import { PhotoLightbox } from './PhotoLightbox';
@@ -35,7 +33,6 @@ import { transcribeAudioCloud } from '../engine/cloudTranscribe';
 import {
   buildEditorPalette,
   CRAYON_COLORS,
-  getCoverPresetMeta,
   getCrayonMeta,
   getCrayonWash,
   splitIntoSentences,
@@ -43,11 +40,11 @@ import {
 import { playPencilStrike, playSkinTick, playSlipPop } from '../engine/soundFoley';
 import { convertNoteCategory, resolvePresetDue } from '../engine/thoughtOrganizer';
 import { VoiceCaptureEngine } from '../engine/voiceCapture';
+import { useVisualViewport } from '../hooks/useVisualViewport';
 import { getAudioBlob, saveAudioBlob } from '../store/audioVault';
 import { formatDuration } from '../store/foldStore';
-import { deletePhotoBlob, saveCompressedPhoto, usePhotoUrl, usePhotoUrls } from '../store/photoVault';
+import { deletePhotoBlob, saveCompressedPhoto, usePhotoUrls } from '../store/photoVault';
 import type {
-  CoverPresetId,
   CrayonColorId,
   FoldNote,
   FoldSettings,
@@ -72,7 +69,7 @@ interface NoteEditorSheetProps {
   note: FoldNote;
   skin: StagePaletteMeta;
   settings: FoldSettings;
-  onUpdateNote: (updated: FoldNote) => void;
+  onUpdateNote: (noteId: string, updater: FoldNote | ((prev: FoldNote) => FoldNote)) => void;
   onDeleteNote: (noteId: string) => void;
   onClose: () => void;
 }
@@ -95,7 +92,9 @@ function formatReadableDue(ts?: number, fallback?: string): string {
 }
 
 /**
- * 折声 · Fold — N05「声文精修台」全功能实体抽纸浮层（1:1 覆盖 F01–F12 终审蓝图）
+ * 折声 · Fold — 「声文精修台」全功能实体抽纸浮层
+ * - 采用同格常驻零跳动叠印 <textarea>（底层同步 7 色蜡笔与零字宽偏移重墨加粗，点击永不跳动、光标永不错位）
+ * - 接入 useVisualViewport 完美贴合软键盘视口；点击输入自动收起底部抽屉避免挤压
  */
 export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
   note,
@@ -107,46 +106,43 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
 }) => {
   const palette = useMemo(() => buildEditorPalette(skin), [skin]);
   const dragControls = useDragControls();
+  const viewport = useVisualViewport();
 
   // Single-step undo history stack (stored per opened editor session)
   const [undoStack, setUndoStack] = useState<FoldNote[]>([]);
   const [activeDrawer, setActiveDrawer] = useState<DeskDrawer>(null);
-  const [coverPickerOpen, setCoverPickerOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [confirmDeleteArmed, setConfirmDeleteArmed] = useState(false);
   const [postcardOpen, setPostcardOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  // Brush tool state (F07: frameless dry-brush "加粗" + V3 single-bean 7-color popover + eraser)
+  // Brush tool state (frameless dry-brush "加粗" + V3 single-bean 7-color popover + eraser)
   const [brushMode, setBrushMode] = useState<BrushMode>('crayon');
   const [activeCrayon, setActiveCrayon] = useState<CrayonColorId>('amber');
   const [palettePopoverOpen, setPalettePopoverOpen] = useState(false);
 
-  // Body textarea editing toggle when rich highlights/bold exist
-  const [isBodyEditing, setIsBodyEditing] = useState(false);
   const [newTodoText, setNewTodoText] = useState('');
   const [newTagText, setNewTagText] = useState('');
 
-  // Raw transcript collapsible & voice audio playback (F01 / F05)
+  // Raw transcript collapsible & voice audio playback
   const [showRawTranscript, setShowRawTranscript] = useState(false);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const audioUrlRef = useRef<string | null>(null);
 
-  // Voice appendix continuation recording (F05)
+  // Voice appendix continuation recording
   const voiceEngineRef = useRef<VoiceCaptureEngine | null>(null);
   const [isAppendingVoice, setIsAppendingVoice] = useState(false);
   const [isTranscribingAppendix, setIsTranscribingAppendix] = useState(false);
   const [liveAppendixText, setLiveAppendixText] = useState('');
   const [voiceLevel, setVoiceLevel] = useState(0);
 
-  // Restrained AI polish preview (F06: compare first, adopt only on button click)
+  // Restrained AI polish preview (compare first, adopt only on button click)
   const [polishLoading, setPolishLoading] = useState<PolishAction | null>(null);
   const [polishPreview, setPolishPreview] = useState<PolishPreview | null>(null);
 
-  // Photo album & fullscreen lightbox (F08 / F11)
+  // Inline photo album & fullscreen lightbox
   const bodyPhotoInputRef = useRef<HTMLInputElement | null>(null);
-  const coverPhotoUrl = usePhotoUrl(note.cover?.type === 'photo' ? note.cover.photoId : undefined);
   const bodyPhotoUrls = usePhotoUrls(note.photoIds);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
 
@@ -159,14 +155,6 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
     }, 1800);
   };
 
-  // Auto-grow textarea height smoothly
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.max(96, el.scrollHeight)}px`;
-  }, [note.content, isBodyEditing, activeDrawer]);
-
   // Clean up audio & recorder on unmount
   useEffect(() => {
     return () => {
@@ -176,13 +164,12 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
     };
   }, []);
 
-  // Commit any note change with optional undo snapshot
+  // Functional update wrapper prevents stale closures during rapid IME typing
   const commitChange = (updater: (prev: FoldNote) => FoldNote, pushUndo = true) => {
     if (pushUndo) {
       setUndoStack((prev) => [...prev.slice(-19), note]);
     }
-    const next = updater(note);
-    onUpdateNote({ ...next, updatedAt: Date.now() });
+    onUpdateNote(note.id, (prev) => ({ ...updater(prev), updatedAt: Date.now() }));
   };
 
   const handleUndo = () => {
@@ -190,7 +177,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
     playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
     const previous = undoStack[undoStack.length - 1];
     setUndoStack((prev) => prev.slice(0, -1));
-    onUpdateNote(previous);
+    onUpdateNote(note.id, previous);
     showToast('已撤回上一步');
   };
 
@@ -201,43 +188,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
     commitChange((prev) => convertNoteCategory(prev, target));
   };
 
-  // Cover actions (F04)
-  const handleSelectCoverPreset = (presetId: CoverPresetId) => {
-    playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
-    commitChange((prev) => ({
-      ...prev,
-      cover: { type: 'preset', presetId },
-      coverCollapsed: false,
-    }));
-  };
-
-  const handlePickCoverPhoto = async (file: File) => {
-    playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
-    const { id } = await saveCompressedPhoto(file, 'cov');
-    commitChange((prev) => ({
-      ...prev,
-      cover: { type: 'photo', photoId: id },
-      coverCollapsed: false,
-    }));
-    setCoverPickerOpen(false);
-    showToast('封面已更新');
-  };
-
-  const handleRemoveCover = () => {
-    playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
-    const oldPhotoId = note.cover?.type === 'photo' ? note.cover.photoId : undefined;
-    commitChange((prev) => ({
-      ...prev,
-      cover: undefined,
-      coverCollapsed: false,
-    }));
-    if (oldPhotoId) {
-      deletePhotoBlob(oldPhotoId);
-    }
-    setCoverPickerOpen(false);
-  };
-
-  // Body photo actions (F08: up to 3 offline compressed photos)
+  // Body photo actions (up to 3 offline compressed photos)
   const handleAddBodyPhoto = async (file: File) => {
     const current = note.photoIds ?? [];
     if (current.length >= 3) {
@@ -262,12 +213,9 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
     deletePhotoBlob(photoId);
   };
 
-  // Sentence-level brush tap (F07: bold + 7-color crayon highlight, stackable!)
+  // Sentence-level brush tap (bold + 7-color crayon highlight, stackable!)
   const sentences = useMemo(() => splitIntoSentences(note.content || ''), [note.content]);
   const boldSet = useMemo(() => new Set(note.boldSentences ?? []), [note.boldSentences]);
-  const hasRichFormatting =
-    (note.boldSentences && note.boldSentences.length > 0) ||
-    (note.highlights && Object.keys(note.highlights).length > 0);
 
   const handleTapSentence = (idx: number) => {
     if (activeDrawer !== 'brush') return;
@@ -295,7 +243,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
     });
   };
 
-  // Todo item brush tap & CRUD (F03 / F07)
+  // Todo item brush tap & CRUD
   const handleTapTodoRow = (todoId: string) => {
     if (activeDrawer !== 'brush') return;
     playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
@@ -364,7 +312,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
     }));
   };
 
-  // Voice playback for original audio (F01 / F05)
+  // Voice playback for original audio
   const handlePlayOriginalAudio = async () => {
     if (isPlayingAudio) {
       audioElRef.current?.pause();
@@ -386,12 +334,11 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
         return;
       }
     }
-    // Graceful simulated playback for sample notes without real audio blob
     setIsPlayingAudio(true);
     window.setTimeout(() => setIsPlayingAudio(false), 1800);
   };
 
-  // Voice appendix recording (F05: hold to append new spoken paragraph)
+  // Voice appendix recording (hold to append new spoken paragraph)
   const handleStartAppendixRecord = async () => {
     if (isAppendingVoice || isTranscribingAppendix) return;
     playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
@@ -472,7 +419,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
     showToast('已追记到末尾');
   };
 
-  // Restrained AI polish preview & adopt (F06)
+  // Restrained AI polish preview & adopt
   const handleRequestPolish = async (action: PolishAction) => {
     if (polishLoading) return;
     playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
@@ -491,7 +438,6 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
           ...prev,
           content: polishPreview.content,
           polishedBy: polishPreview.source === 'cloud' ? 'ai' : prev.polishedBy,
-          // Reset sentence index styling since sentence boundaries changed
           highlights: undefined,
           boldSentences: undefined,
         };
@@ -517,7 +463,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
     showToast('已落纸，可点右上 ↶ 撤回');
   };
 
-  // Time & Tag actions (F09)
+  // Time & Tag actions
   const handleQuickDue = (preset: '5min' | 'tonight' | 'tomorrow' | 'none') => {
     playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
     if (preset === 'none') {
@@ -582,7 +528,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
     setNewTagText('');
   };
 
-  // Copy plain text from ⋯ menu (F10)
+  // Copy plain text from ⋯ menu
   const handleCopyPlainText = async () => {
     const parts: string[] = [];
     if (note.title?.trim()) parts.push(note.title.trim());
@@ -606,10 +552,34 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
 
   const toggleDrawer = (drawer: Exclude<DeskDrawer, null>) => {
     playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
-    setCoverPickerOpen(false);
     setMoreMenuOpen(false);
     setPalettePopoverOpen(false);
     setActiveDrawer((curr) => (curr === drawer ? null : drawer));
+  };
+
+  /**
+   * When focusing text inputs while a bulky bottom drawer (like Photos/Time/Record) is open,
+   * collapse the drawer gently so the soft keyboard & body text have generous breathing room.
+   */
+  const handleTextFieldFocus = () => {
+    if (moreMenuOpen) setMoreMenuOpen(false);
+    if (activeDrawer && activeDrawer !== 'polish') {
+      setActiveDrawer(null);
+      setPalettePopoverOpen(false);
+    }
+  };
+
+  /**
+   * Clicking empty paper space beneath content/photos focuses the end of body cleanly.
+   */
+  const handleFocusEndOfBody = () => {
+    if (activeDrawer === 'brush' || note.category === 'todo') return;
+    const el = textareaRef.current;
+    if (!el) return;
+    handleTextFieldFocus();
+    el.focus();
+    const len = el.value.length;
+    el.setSelectionRange(len, len);
   };
 
   const handleDragEnd = (_: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
@@ -624,6 +594,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
   );
 
   const activeCrayonMeta = getCrayonMeta(activeCrayon);
+  const isBrushActive = activeDrawer === 'brush';
 
   return (
     <motion.div
@@ -631,11 +602,15 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2 }}
-      className="fixed inset-0 z-50 flex items-end justify-center"
-      style={{ backgroundColor: palette.backdrop }}
+      className="fixed inset-x-0 top-0 z-50 flex items-end justify-center overflow-hidden"
+      style={{
+        backgroundColor: palette.backdrop,
+        height: viewport.keyboardOpen ? `${viewport.height}px` : '100dvh',
+        transform: viewport.offsetTop > 0 ? `translateY(${viewport.offsetTop}px)` : undefined,
+      }}
       onClick={onClose}
     >
-      {/* 92% Height Tactile Cotton-Paper Sheet (strictly inherits active main stage skin!) */}
+      {/* Tactile Cotton-Paper Sheet (strictly inherits active main stage skin!) */}
       <motion.div
         initial={{ y: '100%' }}
         animate={{ y: 0 }}
@@ -652,7 +627,9 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
           if (moreMenuOpen) setMoreMenuOpen(false);
         }}
         data-testid="note-editor-sheet"
-        className="relative w-full max-w-[460px] h-[92dvh] rounded-t-[26px] flex flex-col overflow-hidden shadow-[0_-18px_46px_-14px_rgba(20,20,19,0.34)] border-t"
+        className={`relative w-full max-w-[460px] rounded-t-[26px] flex flex-col overflow-hidden shadow-[0_-18px_46px_-14px_rgba(20,20,19,0.34)] border-t transition-[height] duration-200 ${
+          viewport.keyboardOpen ? 'h-[96%]' : 'h-[92%]'
+        }`}
         style={{
           backgroundColor: palette.paperBg,
           color: palette.ink,
@@ -747,7 +724,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
             </button>
           </div>
 
-          {/* F10: Top-Right ⋯ Menu (首项即为「修改封面图」+ 棉纸明信片 + 日历 + 复制 + 防误删收纳) */}
+          {/* Top-Right ⋯ Menu (棉纸明信片 + 日历 + 复制 + 防误删收纳) */}
           <AnimatePresence>
             {moreMenuOpen && (
               <motion.div
@@ -764,21 +741,6 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                   color: palette.ink,
                 }}
               >
-                <button
-                  type="button"
-                  data-testid="menu-change-cover"
-                  onClick={() => {
-                    playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
-                    setMoreMenuOpen(false);
-                    setActiveDrawer(null);
-                    setCoverPickerOpen(true);
-                  }}
-                  className="w-full px-3.5 py-2.5 text-left text-[12.5px] flex items-center gap-2.5 cursor-pointer hover:opacity-80"
-                >
-                  <ImageIcon className="w-3.5 h-3.5 opacity-70" />
-                  <span>修改封面图</span>
-                </button>
-
                 <button
                   type="button"
                   data-testid="menu-export-postcard"
@@ -863,125 +825,22 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
         </AnimatePresence>
 
         {/* Scrollable Editorial Paper Canvas */}
-        <div className="flex-1 overflow-y-auto px-5 pt-3.5 pb-6 space-y-3.5">
-          {/* N05 Magazine Narrow Cover Area (F01 photo / F02 5-color preset / F03 folded empty / F04 22px collapsed ribbon) */}
-          {note.cover ? (
-            note.coverCollapsed ? (
-              <div
-                data-testid="cover-collapsed-ribbon"
-                className="relative h-[24px] rounded-full overflow-hidden flex items-center justify-between px-3 text-[10.5px] text-[#FAF9F5] select-none"
-                style={
-                  note.cover.type === 'preset'
-                    ? {
-                        backgroundColor: getCoverPresetMeta(note.cover.presetId).hex,
-                        backgroundImage: `radial-gradient(${getCoverPresetMeta(note.cover.presetId).dotHex} 1px, transparent 1px)`,
-                        backgroundSize: '10px 10px',
-                      }
-                    : {
-                        backgroundColor: '#2B2825',
-                        backgroundImage: coverPhotoUrl
-                          ? `linear-gradient(90deg, rgba(20,20,19,0.68), rgba(20,20,19,0.34), rgba(20,20,19,0.64)), url(${coverPhotoUrl})`
-                          : undefined,
-                        backgroundSize: 'cover',
-                        backgroundPosition: 'center',
-                      }
-                }
-              >
-                <span className="opacity-92 tracking-[0.02em]">封面已折起</span>
-                <button
-                  type="button"
-                  data-testid="cover-expand-btn"
-                  onClick={() => {
-                    playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
-                    commitChange((prev) => ({ ...prev, coverCollapsed: false }), false);
-                  }}
-                  className="inline-flex items-center gap-0.5 font-medium cursor-pointer hover:opacity-100 opacity-90"
-                >
-                  <span>展开</span>
-                  <ChevronDown className="w-3 h-3" />
-                </button>
-              </div>
-            ) : (
-              <div
-                data-testid="cover-expanded-banner"
-                className="relative w-full h-[88px] rounded-[16px] overflow-hidden select-none border"
-                style={{
-                  borderColor: palette.cardBorder,
-                  ...(note.cover.type === 'preset'
-                    ? {
-                        backgroundColor: getCoverPresetMeta(note.cover.presetId).hex,
-                        backgroundImage: `radial-gradient(${getCoverPresetMeta(note.cover.presetId).dotHex} 1.1px, transparent 1.1px)`,
-                        backgroundSize: '14px 14px',
-                      }
-                    : { backgroundColor: palette.subtleBg }),
-                }}
-              >
-                {note.cover.type === 'photo' && coverPhotoUrl && (
-                  <img
-                    src={coverPhotoUrl}
-                    alt="杂志封面"
-                    className="w-full h-full object-cover"
-                  />
-                )}
-                <div className="absolute right-2.5 bottom-2 flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="cover-change-inline-btn"
-                    onClick={() => {
-                      playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
-                      setActiveDrawer(null);
-                      setCoverPickerOpen((v) => !v);
-                    }}
-                    className="px-2.5 py-1 rounded-full text-[10.5px] font-medium bg-[#181715]/55 backdrop-blur-sm text-[#FAF9F5] cursor-pointer hover:bg-[#181715]/75 transition-colors"
-                  >
-                    换封面
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="cover-collapse-btn"
-                    onClick={() => {
-                      playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
-                      commitChange((prev) => ({ ...prev, coverCollapsed: true }), false);
-                    }}
-                    className="inline-flex items-center gap-0.5 px-2.5 py-1 rounded-full text-[10.5px] font-medium bg-[#181715]/55 backdrop-blur-sm text-[#FAF9F5] cursor-pointer hover:bg-[#181715]/75 transition-colors"
-                  >
-                    <span>收起</span>
-                    <ChevronUp className="w-3 h-3" />
-                  </button>
-                </div>
-              </div>
-            )
-          ) : (
-            <button
-              type="button"
-              data-testid="cover-add-subtle-btn"
-              onClick={() => {
-                playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
-                setActiveDrawer(null);
-                setCoverPickerOpen((v) => !v);
-              }}
-              className="inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer opacity-60 hover:opacity-100 transition-opacity"
-              style={{ color: palette.muted }}
-            >
-              <ImagePlus className="w-3.5 h-3.5" />
-              <span>添加封面</span>
-            </button>
-          )}
-
-          {/* Editorial Serif Title Input (F01–F12 universal) */}
+        <div className="flex-1 overflow-y-auto px-5 pt-4 pb-6 flex flex-col gap-3.5">
+          {/* Editorial Serif Title Input */}
           <input
             type="text"
             value={note.title ?? ''}
+            onFocus={handleTextFieldFocus}
             onChange={(e) => commitChange((prev) => ({ ...prev, title: e.target.value || undefined }), false)}
             placeholder="加个短标题…"
             data-testid="editor-title-input"
-            className="w-full bg-transparent border-0 outline-none font-editorial text-[21px] font-semibold leading-[1.32] tracking-[-0.01em] placeholder:opacity-35"
+            className="w-full bg-transparent border-0 outline-none font-editorial text-[21px] font-semibold leading-[1.32] tracking-[-0.01em] placeholder:opacity-35 shrink-0"
             style={{ color: palette.ink }}
           />
 
           {/* Compact Due Time + Manual #Tags Row */}
           {(note.dueLabel || (note.tags && note.tags.length > 0)) && (
-            <div className="flex flex-wrap items-center gap-1.5 -mt-1">
+            <div className="flex flex-wrap items-center gap-1.5 -mt-1 shrink-0">
               {note.dueLabel && (
                 <button
                   type="button"
@@ -1014,7 +873,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
             </div>
           )}
 
-          {/* F05 Collapsible Raw Voice Transcript Card */}
+          {/* Collapsible Raw Voice Transcript Card */}
           <AnimatePresence initial={false}>
             {showRawTranscript && (note.rawTranscript || note.audioDurationSec) && (
               <motion.div
@@ -1022,7 +881,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                 animate={{ height: 'auto', opacity: 1 }}
                 exit={{ height: 0, opacity: 0 }}
                 transition={{ duration: 0.18 }}
-                className="overflow-hidden"
+                className="overflow-hidden shrink-0"
               >
                 <div
                   className="rounded-[14px] p-3 border text-[12px] space-y-1.5"
@@ -1059,7 +918,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
             )}
           </AnimatePresence>
 
-          {/* F06 Restrained AI Polish Preview Card (Compares before adopting — never auto-overwrites!) */}
+          {/* Restrained AI Polish Preview Card (Compares before adopting — never auto-overwrites!) */}
           <AnimatePresence>
             {(polishLoading || polishPreview) && (
               <motion.div
@@ -1067,7 +926,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 6 }}
                 data-testid="ai-polish-preview-card"
-                className="rounded-[16px] p-3.5 border space-y-2.5"
+                className="rounded-[16px] p-3.5 border space-y-2.5 shrink-0"
                 style={{
                   backgroundColor: palette.cardBg,
                   borderColor: palette.cardBorder,
@@ -1149,10 +1008,10 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
             )}
           </AnimatePresence>
 
-          {/* Main Body Area: Todo Checklist OR Editorial Text (with Seamless Sentence Brush Mode!) */}
+          {/* Main Body Area: Todo Checklist OR Zero-Shift Mirror-Overlay Editorial Textarea */}
           {note.category === 'todo' ? (
-            <div className="space-y-2 pt-0.5">
-              {activeDrawer === 'brush' && (
+            <div className="space-y-2 pt-0.5 shrink-0">
+              {isBrushActive && (
                 <p className="text-[11px] mb-1" style={{ color: palette.muted }}>
                   轻点任意一条待办，立即施加「{brushMode === 'bold' ? '加粗' : brushMode === 'eraser' ? '擦除' : `${activeCrayonMeta.name}高光`}」
                 </p>
@@ -1165,10 +1024,10 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                     key={td.id}
                     data-testid={`editor-todo-row-${idx}`}
                     onClick={() => {
-                      if (activeDrawer === 'brush') handleTapTodoRow(td.id);
+                      if (isBrushActive) handleTapTodoRow(td.id);
                     }}
                     className={`flex items-center gap-2.5 px-2.5 py-2 rounded-[11px] transition-colors ${
-                      activeDrawer === 'brush' ? 'cursor-pointer' : ''
+                      isBrushActive ? 'cursor-pointer' : ''
                     }`}
                     style={{ backgroundColor: wash ?? 'transparent' }}
                   >
@@ -1189,7 +1048,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                       {td.done ? <Check className="w-3 h-3 stroke-[2.8]" /> : null}
                     </button>
 
-                    {activeDrawer === 'brush' ? (
+                    {isBrushActive ? (
                       <span
                         className="relative flex-1 text-[14.5px] leading-snug select-none"
                         style={{
@@ -1205,6 +1064,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                         <input
                           type="text"
                           value={td.text}
+                          onFocus={handleTextFieldFocus}
                           onChange={(e) => handleEditTodoText(td.id, e.target.value)}
                           className={`w-full bg-transparent border-0 outline-none text-[14.5px] leading-snug ${
                             td.done ? 'line-through opacity-55' : ''
@@ -1218,7 +1078,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                     )}
 
                     {/* Compact reorder / remove controls */}
-                    {activeDrawer !== 'brush' && (
+                    {!isBrushActive && (
                       <div className="flex items-center gap-0.5 shrink-0 opacity-45 hover:opacity-100 transition-opacity">
                         {idx > 0 && (
                           <button
@@ -1263,6 +1123,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                 <input
                   type="text"
                   value={newTodoText}
+                  onFocus={handleTextFieldFocus}
                   onChange={(e) => setNewTodoText(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
@@ -1291,100 +1152,97 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
               </div>
             </div>
           ) : (
-            <div className="space-y-2">
-              {activeDrawer === 'brush' ? (
-                <div className="space-y-2">
-                  <p className="text-[11px]" style={{ color: palette.muted }}>
-                    轻点任意一句即可刷上「{brushMode === 'bold' ? '重墨加粗' : brushMode === 'eraser' ? '擦除笔触' : `${activeCrayonMeta.name}蜡笔`}」（支持加粗与高光叠加）
-                  </p>
-                  <div
-                    data-testid="brush-sentence-canvas"
-                    className="text-[15px] leading-[1.85] whitespace-pre-wrap select-none"
-                  >
-                    {sentences.map((seg, idx) => {
-                      if (/^\n+$/.test(seg)) {
-                        return <React.Fragment key={idx}>{seg}</React.Fragment>;
-                      }
-                      const isBold = boldSet.has(idx);
-                      const hlColor = note.highlights?.[idx];
-                      const wash = hlColor ? getCrayonWash(hlColor, palette.isDark) : undefined;
-                      return (
-                        <span
-                          key={idx}
-                          data-testid={`brush-sentence-${idx}`}
-                          onClick={() => handleTapSentence(idx)}
-                          className="cursor-pointer rounded-[6px] px-[3px] py-[1px] transition-colors"
-                          style={{
-                            backgroundColor: wash,
-                            fontWeight: isBold ? 700 : 400,
-                            color: palette.ink,
-                          }}
-                        >
-                          {seg}
-                        </span>
-                      );
-                    })}
-                  </div>
-                </div>
-              ) : hasRichFormatting && !isBodyEditing ? (
-                /* Show rendered rich bold + 7-color crayon washes at rest; tap anywhere to edit text! */
+            <div className="space-y-1.5 shrink-0">
+              {isBrushActive && (
+                <p className="text-[11px]" style={{ color: palette.muted }}>
+                  轻点任意一句即可刷上「{brushMode === 'bold' ? '重墨加粗' : brushMode === 'eraser' ? '擦除笔触' : `${activeCrayonMeta.name}蜡笔`}」（支持加粗与高光叠加）
+                </p>
+              )}
+
+              {/*
+                Zero-Unmount Synchronized Mirror-Overlay Editor:
+                - Bottom layer renders real 7-color crayon washes & zero-width-shift heavy ink bold
+                - Top <textarea> stays permanently mounted in the exact same CSS Grid cell with transparent text & native caret
+                - Result: 0.0px layout shift on click/typing, native caret lands precisely where tapped, never jumps below photos!
+              */}
+              <div className="relative grid">
                 <div
-                  data-testid="editor-rich-body-display"
-                  onClick={() => {
-                    setIsBodyEditing(true);
-                    window.setTimeout(() => textareaRef.current?.focus(), 20);
-                  }}
-                  className={`text-[15px] leading-[1.82] whitespace-pre-wrap cursor-text ${
-                    polishPreview?.action === 'condense' ? 'line-through opacity-45' : ''
-                  }`}
+                  aria-hidden={!isBrushActive}
+                  data-testid={isBrushActive ? 'brush-sentence-canvas' : 'editor-mirror-backdrop'}
+                  className={`col-start-1 row-start-1 text-[15px] leading-[1.82] whitespace-pre-wrap break-words min-h-[2.2em] ${
+                    isBrushActive ? 'select-none' : 'pointer-events-none select-none'
+                  } ${polishPreview?.action === 'condense' ? 'line-through opacity-45' : ''}`}
+                  style={{ color: palette.ink }}
                 >
-                  {sentences.map((seg, idx) => {
-                    if (/^\n+$/.test(seg)) return <React.Fragment key={idx}>{seg}</React.Fragment>;
-                    const isBold = boldSet.has(idx);
-                    const hlColor = note.highlights?.[idx];
-                    const wash = hlColor ? getCrayonWash(hlColor, palette.isDark) : undefined;
-                    return (
-                      <span
-                        key={idx}
-                        className="rounded-[5px] px-[2px] py-[1px]"
-                        style={{
-                          backgroundColor: wash,
-                          fontWeight: isBold ? 700 : 400,
-                          color: palette.ink,
-                        }}
-                      >
-                        {seg}
-                      </span>
-                    );
-                  })}
+                  {note.content ? (
+                    <>
+                      {sentences.map((seg, idx) => {
+                        if (/^\n+$/.test(seg)) {
+                          return <React.Fragment key={idx}>{seg}</React.Fragment>;
+                        }
+                        const isBold = boldSet.has(idx);
+                        const hlColor = note.highlights?.[idx];
+                        const wash = hlColor ? getCrayonWash(hlColor, palette.isDark) : undefined;
+                        return (
+                          <span
+                            key={idx}
+                            data-testid={isBrushActive ? `brush-sentence-${idx}` : undefined}
+                            onClick={isBrushActive ? () => handleTapSentence(idx) : undefined}
+                            className={isBrushActive ? 'cursor-pointer rounded-[4px] transition-colors' : 'rounded-[4px]'}
+                            style={{
+                              backgroundColor: wash,
+                              boxShadow: wash ? `2px 0 0 ${wash}, -2px 0 0 ${wash}` : undefined,
+                              WebkitBoxDecorationBreak: 'clone',
+                              boxDecorationBreak: 'clone',
+                              textShadow: isBold
+                                ? '0.45px 0 0 currentColor, -0.3px 0 0 currentColor'
+                                : undefined,
+                            }}
+                          >
+                            {seg}
+                          </span>
+                        );
+                      })}
+                      {/* Ensure trailing newline always expands grid cell identically to native textarea */}
+                      {note.content.endsWith('\n') ? '\u200b' : null}
+                    </>
+                  ) : (
+                    <span className="opacity-38">
+                      在这里把念头写透、划重点，或随时按底部话筒追记一句…
+                    </span>
+                  )}
                 </div>
-              ) : (
+
                 <textarea
                   ref={textareaRef}
                   value={note.content}
-                  onFocus={() => setIsBodyEditing(true)}
-                  onBlur={() => setIsBodyEditing(false)}
+                  onFocus={handleTextFieldFocus}
                   onChange={(e) => commitChange((prev) => ({ ...prev, content: e.target.value }), false)}
-                  placeholder="在这里把念头写透、划重点，或随时按底部话筒追记一句…"
+                  aria-label="纸笺正文"
                   data-testid="editor-body-textarea"
-                  rows={4}
-                  className={`w-full resize-none bg-transparent border-0 outline-none text-[15px] leading-[1.82] placeholder:opacity-40 ${
-                    polishPreview?.action === 'condense' ? 'line-through opacity-45' : ''
+                  rows={1}
+                  spellCheck={false}
+                  className={`col-start-1 row-start-1 w-full h-full overflow-hidden resize-none bg-transparent border-0 outline-none p-0 m-0 text-[15px] leading-[1.82] whitespace-pre-wrap break-words selection:bg-[#D97757]/25 ${
+                    isBrushActive ? 'pointer-events-none opacity-0' : ''
                   }`}
-                  style={{ color: palette.ink }}
+                  style={{
+                    color: 'transparent',
+                    caretColor: palette.ink,
+                    WebkitTextFillColor: 'transparent',
+                  }}
                 />
-              )}
+              </div>
             </div>
           )}
 
-          {/* F05 Live Voice Appendix Indicator while holding record button */}
+          {/* Live Voice Appendix Indicator while holding record button */}
           <AnimatePresence>
             {(isAppendingVoice || isTranscribingAppendix) && (
               <motion.div
                 initial={{ opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0 }}
-                className="pl-3 border-l-2 space-y-0.5 text-[13.5px]"
+                className="pl-3 border-l-2 space-y-0.5 text-[13.5px] shrink-0"
                 style={{ borderColor: '#D97757', color: palette.muted }}
               >
                 <div className="text-[11px] font-medium" style={{ color: '#D97757' }}>
@@ -1397,14 +1255,14 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
             )}
           </AnimatePresence>
 
-          {/* F01 / F02 / F08 Inline Editorial Photos (1 full-width, 2 side-by-side, 3 feature + 2) */}
+          {/* Inline Editorial Photos (1 full-width, 2 side-by-side, 3 feature + 2) */}
           {note.photoIds && note.photoIds.length > 0 && (
             <div
               data-testid="editor-inline-photos"
               className={
                 note.photoIds.length === 1
-                  ? 'space-y-2'
-                  : 'grid grid-cols-2 gap-2.5'
+                  ? 'space-y-2 shrink-0'
+                  : 'grid grid-cols-2 gap-2.5 shrink-0'
               }
             >
               {note.photoIds.map((pid, idx) => {
@@ -1461,10 +1319,10 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
             </div>
           )}
 
-          {/* F01 Original Audio Waveform Strip */}
+          {/* Original Audio Waveform Strip */}
           {note.audioDurationSec && (
             <div
-              className="rounded-full px-3.5 py-2 border flex items-center justify-between gap-3"
+              className="rounded-full px-3.5 py-2 border flex items-center justify-between gap-3 shrink-0"
               style={{
                 backgroundColor: palette.cardBg,
                 borderColor: palette.cardBorder,
@@ -1484,7 +1342,6 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                 >
                   {isPlayingAudio ? <Pause className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 fill-current ml-0.5" />}
                 </span>
-                {/* Minimal hand-drawn vertical waveform bars */}
                 <div className="flex items-center gap-[3px] h-4">
                   {[5, 11, 8, 14, 9, 13, 6, 10, 7, 12, 5, 8].map((h, i) => (
                     <span
@@ -1511,38 +1368,20 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
             </div>
           )}
 
-          {/* F02 Dedicated Non-Overlapping Closing Quote ” for Idea Mode */}
-          {note.category === 'idea' && (
+          {/* Calm bottom tap-to-continue writing space (places caret cleanly at end of existing text) */}
+          {note.category !== 'todo' && !isBrushActive && (
             <div
+              onClick={handleFocusEndOfBody}
+              className="flex-1 min-h-[48px] cursor-text"
               aria-hidden="true"
-              className="pointer-events-none select-none flex justify-end items-end h-[22px] pt-1 pr-0.5"
-            >
-              <span
-                className="font-editorial text-[56px] leading-[0.45] translate-y-[12px]"
-                style={{ color: palette.quoteWatermark }}
-              >
-                ”
-              </span>
-            </div>
+            />
           )}
         </div>
 
-        {/* ==================== DYNAMIC FLOATING DRAWER PANEL (F04–F09) ==================== */}
+        {/* ==================== DYNAMIC FLOATING DRAWER PANEL ==================== */}
         <AnimatePresence mode="wait">
-          {coverPickerOpen && (
-            <CoverPickerSheet
-              key="cover-picker"
-              cover={note.cover}
-              palette={palette}
-              onSelectPreset={handleSelectCoverPreset}
-              onPickPhotoFile={handlePickCoverPhoto}
-              onRemoveCover={handleRemoveCover}
-              onClose={() => setCoverPickerOpen(false)}
-            />
-          )}
-
-          {/* F05: 续录追记抽屉 */}
-          {!coverPickerOpen && activeDrawer === 'record' && (
+          {/* 续录追记抽屉 */}
+          {activeDrawer === 'record' && (
             <motion.div
               key="drawer-record"
               initial={{ opacity: 0, y: 12 }}
@@ -1550,7 +1389,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
               exit={{ opacity: 0, y: 10 }}
               transition={{ duration: 0.18 }}
               data-testid="drawer-record"
-              className="mx-3.5 mb-2 rounded-[20px] px-4 py-3 border flex items-center justify-between gap-3"
+              className="mx-3.5 mb-2 rounded-[20px] px-4 py-3 border flex items-center justify-between gap-3 shrink-0"
               style={{
                 backgroundColor: palette.cardBg,
                 borderColor: palette.cardBorder,
@@ -1595,8 +1434,8 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
             </motion.div>
           )}
 
-          {/* F06: 克制 AI 轻修抽屉 */}
-          {!coverPickerOpen && activeDrawer === 'polish' && (
+          {/* 克制 AI 轻修抽屉 */}
+          {activeDrawer === 'polish' && (
             <motion.div
               key="drawer-polish"
               initial={{ opacity: 0, y: 12 }}
@@ -1604,7 +1443,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
               exit={{ opacity: 0, y: 10 }}
               transition={{ duration: 0.18 }}
               data-testid="drawer-polish"
-              className="mx-3.5 mb-2 rounded-[20px] p-3.5 border space-y-2.5"
+              className="mx-3.5 mb-2 rounded-[20px] p-3.5 border space-y-2.5 shrink-0"
               style={{
                 backgroundColor: palette.cardBg,
                 borderColor: palette.cardBorder,
@@ -1644,8 +1483,8 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
             </motion.div>
           )}
 
-          {/* F07: 无框干笔「加粗」+ V3 单色豆 7 色折叠泡 + 擦除（绝对禁止黑方块 B！） */}
-          {!coverPickerOpen && activeDrawer === 'brush' && (
+          {/* 无框干笔「加粗」+ V3 单色豆 7 色折叠泡 + 擦除 */}
+          {activeDrawer === 'brush' && (
             <motion.div
               key="drawer-brush"
               initial={{ opacity: 0, y: 12 }}
@@ -1653,9 +1492,8 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
               exit={{ opacity: 0, y: 10 }}
               transition={{ duration: 0.18 }}
               data-testid="drawer-brush"
-              className="relative mx-3.5 mb-2 space-y-2"
+              className="relative mx-3.5 mb-2 space-y-2 shrink-0"
             >
-              {/* Popover: 7 Matte Mineral Earth Color Beans */}
               <AnimatePresence>
                 {palettePopoverOpen && (
                   <motion.div
@@ -1699,7 +1537,6 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                 )}
               </AnimatePresence>
 
-              {/* Main Compact Brush Rail */}
               <div
                 className="rounded-[18px] px-4 py-2.5 border flex items-center justify-between gap-3"
                 style={{
@@ -1708,7 +1545,6 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                 }}
               >
                 <div className="flex items-center gap-4">
-                  {/* Frameless Editorial Serif 「加粗」 + Hand-Drawn Charcoal Dry-Brush Stroke (ZERO ugly black B box!) */}
                   <button
                     type="button"
                     data-testid="brush-bold-btn"
@@ -1733,7 +1569,6 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                     </span>
                   </button>
 
-                  {/* V3 Single-Color Mineral Bean Pill (tap to reveal 7 matte earth colors) */}
                   <button
                     type="button"
                     data-testid="brush-crayon-bean"
@@ -1766,7 +1601,6 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                   </button>
                 </div>
 
-                {/* Eraser */}
                 <button
                   type="button"
                   data-testid="brush-eraser-btn"
@@ -1788,8 +1622,8 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
             </motion.div>
           )}
 
-          {/* F08: 贴图管理抽屉（正文 1–3 张离线压缩图 + 直达封面画廊） */}
-          {!coverPickerOpen && activeDrawer === 'photos' && (
+          {/* 贴图管理抽屉（正文 1–3 张离线压缩图，纯净无封面噪音） */}
+          {activeDrawer === 'photos' && (
             <motion.div
               key="drawer-photos"
               initial={{ opacity: 0, y: 12 }}
@@ -1797,7 +1631,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
               exit={{ opacity: 0, y: 10 }}
               transition={{ duration: 0.18 }}
               data-testid="drawer-photos"
-              className="mx-3.5 mb-2 rounded-[20px] p-3.5 border space-y-3"
+              className="mx-3.5 mb-2 rounded-[20px] p-3.5 border space-y-3 shrink-0"
               style={{
                 backgroundColor: palette.cardBg,
                 borderColor: palette.cardBorder,
@@ -1857,31 +1691,11 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                   </button>
                 )}
               </div>
-
-              <div
-                className="flex items-center justify-between pt-2 border-t text-[11.5px]"
-                style={{ borderColor: palette.divider }}
-              >
-                <span style={{ color: palette.muted }}>想换顶部杂志封面？</span>
-                <button
-                  type="button"
-                  data-testid="photos-open-cover-btn"
-                  onClick={() => {
-                    playSkinTick(settings.soundEnabled, settings.hapticsEnabled);
-                    setActiveDrawer(null);
-                    setCoverPickerOpen(true);
-                  }}
-                  className="font-medium cursor-pointer"
-                  style={{ color: palette.isDark ? '#F3B49E' : '#3C5B73' }}
-                >
-                  打开封面画廊 →
-                </button>
-              </div>
             </motion.div>
           )}
 
-          {/* F09: 精确时间时刻与 #标签管理抽屉 */}
-          {!coverPickerOpen && activeDrawer === 'time' && (
+          {/* 精确时间时刻与 #标签管理抽屉 */}
+          {activeDrawer === 'time' && (
             <motion.div
               key="drawer-time"
               initial={{ opacity: 0, y: 12 }}
@@ -1889,13 +1703,12 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
               exit={{ opacity: 0, y: 10 }}
               transition={{ duration: 0.18 }}
               data-testid="drawer-time"
-              className="mx-3.5 mb-2 rounded-[20px] p-3.5 border space-y-3"
+              className="mx-3.5 mb-2 rounded-[20px] p-3.5 border space-y-3 shrink-0"
               style={{
                 backgroundColor: palette.cardBg,
                 borderColor: palette.cardBorder,
               }}
             >
-              {/* Exact Date + Minute Picker Row */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12px] font-semibold" style={{ color: '#C15F3C' }}>
@@ -1970,7 +1783,6 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                 </div>
               </div>
 
-              {/* Manual #Tags Section */}
               <div className="pt-2 border-t space-y-2" style={{ borderColor: palette.divider }}>
                 <div className="text-[11px]" style={{ color: palette.muted }}>
                   纸笺标签
@@ -2050,7 +1862,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
                 { id: 'time', label: '时间标签', Icon: Clock },
               ] as const
             ).map(({ id, label, Icon }) => {
-              const active = !coverPickerOpen && activeDrawer === id;
+              const active = activeDrawer === id;
               return (
                 <button
                   key={id}
@@ -2072,7 +1884,7 @@ export const NoteEditorSheet: React.FC<NoteEditorSheetProps> = ({
           </div>
         </div>
 
-        {/* F11 Postcard Preview Overlay */}
+        {/* Postcard Preview Overlay */}
         <AnimatePresence>
           {postcardOpen && (
             <PostcardPreviewModal

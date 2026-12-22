@@ -206,9 +206,17 @@ export function App() {
     );
   };
 
-  const handleUpdateNote = useCallback((updated: FoldNote) => {
-    setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-  }, []);
+  const handleUpdateNote = useCallback(
+    (noteId: string, updater: FoldNote | ((prev: FoldNote) => FoldNote)) => {
+      setNotes((prev) =>
+        prev.map((n) => {
+          if (n.id !== noteId) return n;
+          return typeof updater === 'function' ? updater(n) : updater;
+        })
+      );
+    },
+    []
+  );
 
   const handleDeleteNote = (noteId: string) => {
     const target = notes.find((n) => n.id === noteId);
@@ -220,8 +228,9 @@ export function App() {
         if (app.audioId) deleteAudioBlob(app.audioId);
       });
     }
-    if (target?.cover?.type === 'photo') {
-      deletePhotoBlob(target.cover.photoId);
+    const legacyCover = (target as (FoldNote & { cover?: { type?: string; photoId?: string } }) | undefined)?.cover;
+    if (legacyCover?.type === 'photo' && legacyCover.photoId) {
+      deletePhotoBlob(legacyCover.photoId);
     }
     if (target?.photoIds) {
       target.photoIds.forEach((pid) => deletePhotoBlob(pid));

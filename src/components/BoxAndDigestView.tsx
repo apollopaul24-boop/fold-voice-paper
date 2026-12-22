@@ -4,14 +4,14 @@ import { CalendarPlus, ChevronDown, Clock, Download, Pause, Play, RefreshCw, Sea
 import { DryBrushStrike } from './DryBrushStrike';
 import { DryBrushStroke } from './DryBrushStroke';
 import { EmblemIcon, MemoMarkIcon } from './EmblemIcon';
-import { getCoverPresetMeta, getCrayonWash, splitIntoSentences } from '../engine/noteStyling';
+import { getCrayonWash, splitIntoSentences } from '../engine/noteStyling';
 import { getAudioBlob } from '../store/audioVault';
 import { formatDuration, formatRelativeTime } from '../store/foldStore';
-import { usePhotoUrl, usePhotoUrls } from '../store/photoVault';
+import { usePhotoUrls } from '../store/photoVault';
 import { playPencilStrike, playSkinTick } from '../engine/soundFoley';
 import { resolvePresetDue, type QuickDuePreset } from '../engine/thoughtOrganizer';
 import { downloadNoteIcs, formatDueBadge } from '../utils/icsExport';
-import type { BoxViewStyle, FoldNote, FoldSettings, NoteCategory, NoteCover } from '../types/fold';
+import type { BoxViewStyle, FoldNote, FoldSettings, NoteCategory } from '../types/fold';
 
 /**
  * 纸盒四态各自专属的高级矿物大地色（确保彼此完全不同且和谐克制）：
@@ -50,30 +50,6 @@ interface BoxAndDigestViewProps {
   onUpdateNoteDue: (noteId: string, dueLabel?: string, dueAt?: number) => void;
   onOpenNote: (noteId: string) => void;
 }
-
-/** Compact N05 cover strip preview inside paper box index cards */
-const CardCoverPreview: React.FC<{ cover: NoteCover }> = ({ cover }) => {
-  const photoUrl = usePhotoUrl(cover.type === 'photo' ? cover.photoId : undefined);
-  if (cover.type === 'preset') {
-    const preset = getCoverPresetMeta(cover.presetId);
-    return (
-      <div
-        className="w-full h-[38px] rounded-[11px] mb-2.5"
-        style={{
-          backgroundColor: preset.hex,
-          backgroundImage: `radial-gradient(${preset.dotHex} 1px, transparent 1px)`,
-          backgroundSize: '12px 12px',
-        }}
-      />
-    );
-  }
-  if (!photoUrl) return null;
-  return (
-    <div className="w-full h-[54px] rounded-[11px] overflow-hidden mb-2.5 bg-[#EAE4D7]">
-      <img src={photoUrl} alt="封面预览" className="w-full h-full object-cover" />
-    </div>
-  );
-};
 
 /** Compact inline photo preview row inside paper box index cards */
 const CardInlinePhotoStrip: React.FC<{ photoIds: string[] }> = ({ photoIds }) => {
@@ -480,16 +456,13 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                     animate={{ opacity: 1, y: 0 }}
                     data-testid={`box-card-${note.id}`}
                     onClick={() => onOpenNote(note.id)}
-                    className={`relative overflow-hidden border rounded-[20px] px-4 pt-3.5 cursor-pointer transition-colors hover:border-[#CFC7B7] ${
+                    className={`relative overflow-hidden border rounded-[20px] px-4 pt-3.5 pb-4 cursor-pointer transition-colors hover:border-[#CFC7B7] ${
                       note.category === 'idea'
-                        ? 'bg-[#F3F6F0] border-[#DCE4D8] pb-3'
-                        : 'bg-[#FFFDF8] border-[#E5DFD1] pb-4'
+                        ? 'bg-[#F3F6F0] border-[#DCE4D8]'
+                        : 'bg-[#FFFDF8] border-[#E5DFD1]'
                     } shadow-[0_6px_18px_-14px_rgba(20,20,19,0.16)]`}
                   >
-                    {/* N05 Compact Magazine Cover Ribbon */}
-                    {note.cover && <CardCoverPreview cover={note.cover} />}
-
-                    {/* Top Row: Clickable Identity Chip (tap to switch Memo/Idea/Todo in place!) + Right Controls */}
+                    {/* Top Row: Clickable Identity Chip + Restrained Idea Closing Quote ” in Top Open Space + Right Controls */}
                     <div className="flex items-center justify-between gap-2 text-[11px] text-[#8E877B]">
                       <div className="flex items-center gap-1.5 flex-wrap min-w-0">
                         <button
@@ -501,7 +474,7 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                             setEditingNoteId((curr) => (curr === note.id ? null : note.id));
                           }}
                           title="轻点切换纸笺形态（随记 / 灵感 / 待办）"
-                          className={`inline-flex items-center gap-1.5 py-0.5 pr-1.5 rounded-full cursor-pointer transition-colors ${
+                          className={`inline-flex items-center gap-1.5 py-0.5 pr-1 rounded-full cursor-pointer transition-colors ${
                             isEditingType
                               ? 'text-[#141413] font-medium'
                               : 'hover:text-[#3A3733]'
@@ -541,7 +514,16 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0">
+                        {note.category === 'idea' && (
+                          <span
+                            aria-hidden="true"
+                            data-testid={`idea-closing-quote-${note.id}`}
+                            className="pointer-events-none select-none inline-flex items-center h-[18px] overflow-visible font-editorial text-[36px] leading-none text-[#5E7C63]/30 translate-y-[7px]"
+                          >
+                            ”
+                          </span>
+                        )}
                         {note.category === 'todo' && (note.dueAt || note.dueLabel) && (
                           <button
                             type="button"
@@ -767,19 +749,6 @@ export const BoxAndDigestView: React.FC<BoxAndDigestViewProps> = ({
                         </a>
                       )}
                     </div>
-
-                    {/* Issue #1 Fix: Dedicated non-overlapping closing quote ” row for settled Idea slips */}
-                    {note.category === 'idea' && (
-                      <div
-                        aria-hidden="true"
-                        data-testid={`idea-closing-quote-${note.id}`}
-                        className="pointer-events-none select-none flex justify-end items-end h-[22px] mt-0.5 pr-0.5"
-                      >
-                        <span className="font-editorial text-[60px] leading-[0.44] text-[#5E8264]/18 translate-y-[14px]">
-                          ”
-                        </span>
-                      </div>
-                    )}
                   </motion.article>
                 );
               })

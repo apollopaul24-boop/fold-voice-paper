@@ -1,4 +1,4 @@
-import { getCoverPresetMeta, getCrayonWash, splitIntoSentences } from '../engine/noteStyling';
+import { getCrayonWash, splitIntoSentences } from '../engine/noteStyling';
 import { getPhotoBlob } from '../store/photoVault';
 import type { FoldNote } from '../types/fold';
 
@@ -113,15 +113,10 @@ function wrapStyledText(
 }
 
 /**
- * F11 终审定稿：将 N05 封面、衬线标题、7 色蜡笔高光与重墨加粗、插图与落款
+ * 将衬线标题、7 色蜡笔高光与重墨加粗、正文插图与落款
  * 渲染为博物馆级高清棉纸明信片 PNG（1080px 宽，自适应高度）。
  */
 export async function renderNotePostcardPng(note: FoldNote): Promise<string> {
-  const coverImg =
-    note.cover?.type === 'photo'
-      ? await getPhotoBlob(note.cover.photoId).then((b) => (b ? loadBlobImage(b) : null))
-      : null;
-
   const firstBodyPhotoId = note.photoIds?.[0];
   const bodyImg = firstBodyPhotoId
     ? await getPhotoBlob(firstBodyPhotoId).then((b) => (b ? loadBlobImage(b) : null))
@@ -140,9 +135,6 @@ export async function renderNotePostcardPng(note: FoldNote): Promise<string> {
   measureCanvas.width = W;
   measureCanvas.height = 100;
   const mctx = measureCanvas.getContext('2d')!;
-
-  const hasCover = Boolean(note.cover);
-  const coverH = hasCover ? 248 : 0;
 
   // Title lines
   const titleLines: string[] = [];
@@ -187,15 +179,14 @@ export async function renderNotePostcardPng(note: FoldNote): Promise<string> {
 
   const cardH =
     INNER_PAD +
-    coverH +
-    (hasCover ? 40 : 8) +
+    12 +
     titleBlockH +
     bodyBlockH +
     photoBlockH +
     tagsBlockH +
     96; // footer + bottom padding
 
-  const H = Math.max(820, cardH + PAD_OUTER * 2);
+  const H = Math.max(720, cardH + PAD_OUTER * 2);
 
   const canvas = document.createElement('canvas');
   canvas.width = W;
@@ -222,33 +213,7 @@ export async function renderNotePostcardPng(note: FoldNote): Promise<string> {
   drawRoundedRect(ctx, CARD_X, PAD_OUTER, CARD_W, H - PAD_OUTER * 2, 34);
   ctx.stroke();
 
-  let y = PAD_OUTER + INNER_PAD;
-
-  // 1. N05 Narrow Cover (photo or 5-color matte earth preset with subtle paper stipple)
-  if (note.cover) {
-    if (note.cover.type === 'photo' && coverImg) {
-      drawCoverImage(ctx, coverImg, TEXT_X, y, TEXT_W, coverH, 24);
-    } else if (note.cover.type === 'preset') {
-      const preset = getCoverPresetMeta(note.cover.presetId);
-      ctx.save();
-      drawRoundedRect(ctx, TEXT_X, y, TEXT_W, coverH, 24);
-      ctx.fillStyle = preset.hex;
-      ctx.fill();
-      ctx.clip();
-      ctx.fillStyle = preset.dotHex;
-      for (let gx = TEXT_X + 24; gx < TEXT_X + TEXT_W; gx += 42) {
-        for (let gy = y + 24; gy < y + coverH; gy += 42) {
-          ctx.beginPath();
-          ctx.arc(gx, gy, 2.2, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-      ctx.restore();
-    }
-    y += coverH + 44;
-  } else {
-    y += 12;
-  }
+  let y = PAD_OUTER + INNER_PAD + 12;
 
   // 2. Editorial Serif Title
   if (titleLines.length > 0) {

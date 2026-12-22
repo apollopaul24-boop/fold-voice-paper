@@ -59,12 +59,6 @@ export type AppTab = 'catch' | 'box';
 
 export type VoiceEngineChoice = 'auto' | 'gemini' | 'sensevoice' | 'local';
 
-export type CoverPresetId = 'terracotta' | 'sage' | 'slate' | 'sand' | 'obsidian';
-
-export type NoteCover =
-  | { type: 'preset'; presetId: CoverPresetId }
-  | { type: 'photo'; photoId: string };
-
 export type CrayonColorId = 'terracotta' | 'sage' | 'amber' | 'slate' | 'lotus' | 'plum' | 'ochre';
 
 export interface NoteVoiceAppendix {
@@ -103,10 +97,6 @@ export interface FoldNote {
   polishedBy?: 'local' | 'ai';
   skinUsed: MicSkinId;
   isSample?: boolean;
-  /** N05 杂志窄封面（5 色大地纯色预设或本机相册照片） */
-  cover?: NoteCover;
-  /** 封面是否已折起为 22px 细彩带 */
-  coverCollapsed?: boolean;
   /** 正文离线插图 ID 列表（最多 3 张，存本机 IndexedDB） */
   photoIds?: string[];
   /** 手工 #标签 列表 */

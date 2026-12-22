@@ -1,22 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildEditorPalette,
-  COVER_PRESETS,
   CRAYON_COLORS,
-  getCoverPresetMeta,
   getCrayonWash,
   splitIntoSentences,
 } from './noteStyling';
 import { buildLocalPolishPreview } from './cloudPolish';
 import { getSkinMeta } from './micSkins';
 
-describe('noteStyling (N05 Cover Presets, 7 Crayon Colors, Sentence Splitter & Skin Sync)', () => {
-  it('provides exactly 5 Notion-style matte earth cover presets', () => {
-    expect(COVER_PRESETS.map((p) => p.id)).toEqual(['terracotta', 'sage', 'slate', 'sand', 'obsidian']);
-    expect(getCoverPresetMeta('sage').hex).toBe('#788B75');
-    expect(getCoverPresetMeta('terracotta').name).toBe('暖陶土');
-  });
-
+describe('noteStyling (7 Crayon Colors, Sentence Splitter & Skin Sync)', () => {
   it('provides 7 matte mineral crayon colors with distinct light and dark washes', () => {
     expect(CRAYON_COLORS.map((c) => c.id)).toEqual([
       'terracotta',
@@ -37,9 +29,9 @@ describe('noteStyling (N05 Cover Presets, 7 Crayon Colors, Sentence Splitter & S
   });
 
   it('splits Chinese & multiline text into tappable sentences without losing a single character', () => {
-    const sample = '前段柑橘与白花香一下子打开了，尾韵干净不涩。周末一定要早起再试一次 1:15 粉水比！\n下次试试冰手冲？';
+    const sample = '前段柑橘与白花香一下子打开了，尾韵干净不涩。周末一定要早起再试一次 1:15 粉水比！\n下次试试冰手冲？\n';
     const pieces = splitIntoSentences(sample);
-    expect(pieces.length).toBeGreaterThanOrEqual(3);
+    expect(pieces.length).toBeGreaterThanOrEqual(4);
     expect(pieces.join('')).toBe(sample);
   });
 
